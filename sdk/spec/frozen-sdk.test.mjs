@@ -15,9 +15,10 @@ const FROZEN = {
     "834f017bbc2fed42e002fcdf2d8dce4b29298cdd62c9c79e7912d2ac2c396b08",
   // 2026-11-29: a live connection's reconnections are spread over seconds
   // and back off on 1013, so a server restart's dropped pages do not all
-  // come back at once; nothing a site calls changed.
+  // come back at once; and a token Naru refused is not sent again (site
+  // code's own AUTH_REQUIRED keeps it). Nothing a site calls changed.
   "1.1.0/naru.js":
-    "bade7e60ce40f94ed63940ba365fbdf5a4e37755df3f4f0b78e0de5fc8538fd0",
+    "c8d3e710071fbf85770126e4ee37918eb596aa7191fd314ae3f536a99b9609bd",
   "1.1.0/naru.d.ts":
     "f0b5b53a9de75ba05f4fcb4ffb2758cae0df3312c60b18634e998e3c24410cc6",
   "1.1.0/functions.d.ts":

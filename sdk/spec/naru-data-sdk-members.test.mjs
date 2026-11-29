@@ -201,7 +201,41 @@ test("a member queries and mutates with their token, and an ended sign-in is for
       code: "AUTH_REQUIRED",
     });
     assert.equal(local.has(MEMBER), false);
+    // And never sent again: a page that keeps the handle and tries again is
+    // refused here, not by Naru each time.
+    const asked = calls.length;
+    for (let i = 0; i < 3; i++)
+      await assert.rejects(member.query("me:session"), {
+        code: "AUTH_REQUIRED",
+      });
+    assert.equal(calls.length, asked);
     assert.equal(await createNaru().members.session(), null);
+  });
+});
+
+test("site code's own AUTH_REQUIRED leaves the member signed in", async () => {
+  await browser(async ({ calls, respond, local }) => {
+    saveMember(local);
+    const member = await createNaru().members.session();
+    respond(() =>
+      Response.json(
+        {
+          error: {
+            code: "AUTH_REQUIRED",
+            message: "출석부는 캐릭터로 로그인해야 합니다.",
+            site: true,
+          },
+        },
+        { status: 401 },
+      ),
+    );
+    await assert.rejects(member.query("attendance:today"), {
+      code: "AUTH_REQUIRED",
+    });
+    assert.equal(local.has(MEMBER), true);
+    respond(() => Response.json({ result: 1 }));
+    assert.equal(await member.query("board:recent"), 1);
+    assert.equal(calls.at(-1).headers.Authorization, `Bearer ${TOKEN}`);
   });
 });
 

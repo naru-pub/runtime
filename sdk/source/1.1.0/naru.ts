@@ -107,6 +107,9 @@ function naruError(
 }
 
 /** The NaruError for what the server answered: `error` with its HTTP `status`. */
+/** Errors site code raised with ctx.fail, rather than Naru. */
+const fromSite = new WeakSet<Error>();
+
 function failure(
   status: number,
   error:
@@ -126,6 +129,9 @@ function failure(
           ? `이미 쓰이고 있는 값입니다(${unique}). 다른 값으로 해 주세요.`
           : undefined,
   });
+  // Site code's own refusal (ctx.fail): an AUTH_REQUIRED from it says
+  // nothing of the handle's token.
+  if (error?.site === true) fromSite.add(failed);
   // What site code passed to ctx.fail, for the page to branch on.
   if (error?.details !== undefined)
     Object.defineProperty(failed, "details", {
@@ -1084,7 +1090,17 @@ function credential(place: Place, token: string, expiresAt: number) {
     try {
       return await request<Result>(url, { ...init, token, renew });
     } catch (error) {
-      if ((error as NaruError).code === "AUTH_REQUIRED") forget(place, token);
+      // Naru refused the token itself (revoked, or expired there first):
+      // it is never sent again, as one signed out or expired here is not,
+      // or a page that keeps the handle and tries again would ask Naru
+      // the same thing over and over, for the same refusal.
+      if (
+        (error as NaruError).code === "AUTH_REQUIRED" &&
+        !fromSite.has(error as NaruError)
+      ) {
+        signedOut = true;
+        forget(place, token);
+      }
       throw error;
     }
   };
