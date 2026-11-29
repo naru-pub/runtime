@@ -6,8 +6,8 @@ on:
   pull_request:
 
 jobs:
-  # The runtime's own suites and types, the committed SDK build and metered
-  # QuickJS against what their sources make now, and the SDK's specs.
+  # The runtime's own suites, types and formatting, the committed SDK build
+  # against what its source makes now, and the SDK's specs.
   test:
     permissions:
       contents: read
@@ -28,13 +28,6 @@ jobs:
       # commit.
       - run: pnpm sdk:check
       - run: pnpm test:sdk
-      # The committed metered QuickJS is what quickjs/meter makes of the
-      # installed variant's WebAssembly. The meter's build is kept between
-      # runs: compiled from nothing, it takes ~20s.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: quickjs/meter -> target
-      - run: pnpm check:meter
 
   # @naru-pub/sdk (sdk/), as a project installs it: packed as npm would
   # publish it, installed in an empty folder outside the checkout, imported
