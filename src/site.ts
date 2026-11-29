@@ -94,6 +94,13 @@ const MAX_SOCKET_SUBSCRIPTIONS = 20;
 const MAX_SITE_SUBSCRIPTIONS = 5000;
 /** Distinct queries one refresh re-runs; the rest wait for the next write. */
 const MAX_REFRESH_RUNS = 200;
+/**
+ * Live queries' runs a site's object lets wait (liveLane): some seconds of
+ * them. Past it a subscription is refused and its page told to come back.
+ */
+const MAX_LIVE_WAITING = 200;
+/** WebSocket.OPEN, as the runtime's sockets say it. */
+const WEBSOCKET_OPEN = 1;
 const liveSend = (socket: WebSocket, message: unknown) => {
   try {
     socket.send(JSON.stringify(message));
@@ -614,6 +621,48 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     if ((trip === "cpu" || trip === "memory") && this.siteName)
       countLimitTrip(this.siteName, trip, call);
   }
+  /**
+   * Work dropped because the site had more than it could answer in time: a
+   * call whose caller stopped waiting, or a live query refused while too
+   * many waited (liveLane). Counted in the site's hours as `shed:<what>`,
+   * and for the operators (limit-trips.ts).
+   */
+  private noteShed(site: string, what: "call" | "live") {
+    this.tally(`shed:${what}`);
+    countLimitTrip(site, "overload");
+  }
+  private shed(site: string, what: "call" | "live"): Outcome<never> {
+    this.noteShed(site, what);
+    return this.failure(callerGone());
+  }
+
+  /**
+   * Live queries' runs (a subscription's first, a refresh's) take turns in
+   * this lane, one at a time, each after a turn of the event loop that lets
+   * the calls that arrived meanwhile in first. A site's pages all coming
+   * back at once ask for every live query they hold in the same second: in
+   * the object's own queue those runs would all go before anyone's call.
+   */
+  private liveTail: Promise<unknown> = Promise.resolve();
+  /** Runs in the lane, or waiting for it. */
+  private liveWaiting = 0;
+  private liveLane<T>(work: () => Promise<T>): Promise<T> {
+    this.liveWaiting++;
+    const turn = this.liveTail.then(async () => {
+      try {
+        await new Promise((done) => setTimeout(done, 0));
+        return await work();
+      } finally {
+        this.liveWaiting--;
+      }
+    });
+    this.liveTail = turn.then(
+      () => undefined,
+      () => undefined,
+    );
+    return turn;
+  }
+
   /** This object's site, as its calls name it: an object holds one site. */
   private siteName: string | null = null;
   private noteRefusal(kind: string) {
@@ -754,8 +803,23 @@ export class SiteData extends DurableObject<SiteDataEnv> {
       refuse(error);
       return;
     }
+    // More waiting than it can run soon: the page is told to come back later
+    // (1013, which naru.js answers with a longer pause), rather than its
+    // run joining a queue that only grows.
+    if (this.liveWaiting >= MAX_LIVE_WAITING) {
+      this.noteShed(me.site, "live");
+      socket.close(1013, "The site is busy; try again shortly.");
+      return;
+    }
     const args = message.args ?? null;
-    const outcome = await this.liveRun(me, file, fn, args, false);
+    const outcome = await this.liveLane(async () =>
+      // A page that left while this waited (a restart's, coming back) is
+      // asked nothing.
+      socket.readyState === WEBSOCKET_OPEN
+        ? this.liveRun(me, file, fn, args, false)
+        : null,
+    );
+    if (!outcome) return;
     if (!outcome.ok) {
       liveSend(socket, { type: "error", id, error: outcome.error });
       return;
@@ -966,12 +1030,8 @@ export class SiteData extends DurableObject<SiteDataEnv> {
       const me = socket?.deserializeAttachment() as LiveSocket | null;
       if (!me) continue;
       const [file, fn] = first.query.split(":");
-      const outcome = await this.liveRun(
-        me,
-        file,
-        fn,
-        JSON.parse(first.args),
-        true,
+      const outcome = await this.liveLane(() =>
+        this.liveRun(me, file, fn, JSON.parse(first.args), true),
       );
       const hash = outcome.ok
         ? outcome.value.hash
@@ -2421,7 +2481,7 @@ export class SiteData extends DurableObject<SiteDataEnv> {
   }): Promise<Outcome<{ result: unknown; tables?: string[] }>> {
     const late = () =>
       input.deadline !== undefined && Date.now() >= input.deadline;
-    if (late()) return this.failure(callerGone());
+    if (late()) return this.shed(input.site, "call");
     if (input.paused !== undefined) this.paused = pausedList(input.paused);
     this.siteName = input.site;
     const visitor = input.member === null && input.visitor === true;
@@ -2454,7 +2514,7 @@ export class SiteData extends DurableObject<SiteDataEnv> {
       throw error;
     }
     // Its code loaded, which may have waited behind other calls.
-    if (late()) return this.failure(callerGone());
+    if (late()) return this.shed(input.site, "call");
     const admitted = this.run(() => {
       this.claim(input.ownerId);
       // A live refresh is the site's doing, after a write the budget
@@ -2543,8 +2603,11 @@ export class SiteData extends DurableObject<SiteDataEnv> {
         },
       };
     }
-    // Nothing ran, so there is no call to count.
-    if (gone) return outcome;
+    // Nothing ran, so there is no call to count: only that it was shed.
+    if (gone) {
+      this.noteShed(input.site, "call");
+      return outcome;
+    }
     this.noteCall({
       ms: performance.now() - started,
       object_ms: figures.objectMs,

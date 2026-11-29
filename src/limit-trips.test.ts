@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import {
   LIMIT_TRIPS_EVERY_MS,
   MIN_LIMIT_TRIPS,
+  MIN_OVERLOAD,
   countLimitTrip,
   resetLimitTrips,
   takeLimitTrips,
@@ -23,8 +24,22 @@ describe("calls stopped for CPU or memory", () => {
     countLimitTrip("alice", "memory", undefined, 3000);
     trips("bob", "memory", 4000);
     expect(takeLimitTrips(5000)).toEqual([
-      { site: "alice", cpu: 2, memory: 1, since: 1000, functions: {} },
-      { site: "bob", cpu: 0, memory: 3, since: 4000, functions: {} },
+      {
+        site: "alice",
+        cpu: 2,
+        memory: 1,
+        overload: 0,
+        since: 1000,
+        functions: {},
+      },
+      {
+        site: "bob",
+        cpu: 0,
+        memory: 3,
+        overload: 0,
+        since: 4000,
+        functions: {},
+      },
     ]);
     expect(takeLimitTrips(6000)).toEqual([]);
   });
@@ -36,7 +51,14 @@ describe("calls stopped for CPU or memory", () => {
       countLimitTrip("alice", "cpu", undefined, 2000 + i);
     expect(takeLimitTrips(HOUR / 2)).toEqual([]);
     expect(takeLimitTrips(1000 + HOUR)).toEqual([
-      { site: "alice", cpu: 50, memory: 0, since: 2000, functions: {} },
+      {
+        site: "alice",
+        cpu: 50,
+        memory: 0,
+        overload: 0,
+        since: 2000,
+        functions: {},
+      },
     ]);
   });
 
@@ -46,7 +68,14 @@ describe("calls stopped for CPU or memory", () => {
     expect(takeLimitTrips(HOUR)).toEqual([]);
     trips("alice", "cpu", 2 * HOUR);
     expect(takeLimitTrips(2 * HOUR + 1)).toEqual([
-      { site: "alice", cpu: 3, memory: 0, since: 2 * HOUR, functions: {} },
+      {
+        site: "alice",
+        cpu: 3,
+        memory: 0,
+        overload: 0,
+        since: 2 * HOUR,
+        functions: {},
+      },
     ]);
   });
 
@@ -61,7 +90,14 @@ describe("calls stopped for CPU or memory", () => {
     countLimitTrip("alice", "cpu", undefined, HOUR + 3);
     countLimitTrip("alice", "cpu", undefined, HOUR + 4);
     expect(takeLimitTrips(HOUR + 5)).toEqual([
-      { site: "alice", cpu: 3, memory: 0, since: HOUR + 1, functions: {} },
+      {
+        site: "alice",
+        cpu: 3,
+        memory: 0,
+        overload: 0,
+        since: HOUR + 1,
+        functions: {},
+      },
     ]);
   });
 
@@ -87,5 +123,25 @@ describe("calls stopped for CPU or memory", () => {
     expect(Object.keys(taken.functions)).toHaveLength(10);
     expect(taken.functions["mutations/qa:run (owner)"]).toBe(2);
     expect(taken.functions["queries/posts:list"]).toBe(1);
+  });
+
+  test("overload is handed over from MIN_OVERLOAD shed, apart from trips", () => {
+    for (let i = 0; i < MIN_OVERLOAD - 1; i++)
+      countLimitTrip("alice", "overload", undefined, i);
+    // Two trips and nineteen shed: neither is enough on its own.
+    countLimitTrip("alice", "cpu", undefined, 100);
+    countLimitTrip("alice", "cpu", undefined, 101);
+    expect(takeLimitTrips(200)).toEqual([]);
+    countLimitTrip("alice", "overload", undefined, 300);
+    expect(takeLimitTrips(400)).toEqual([
+      {
+        site: "alice",
+        cpu: 2,
+        memory: 0,
+        overload: MIN_OVERLOAD,
+        since: 0,
+        functions: {},
+      },
+    ]);
   });
 });
