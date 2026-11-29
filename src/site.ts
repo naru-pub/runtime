@@ -411,6 +411,11 @@ const overtime = () =>
   );
 /** Reads a minute by one address or member; see limitReader. */
 const READS_PER_MINUTE = 600;
+/**
+ * Live connections a minute (limitConnects): a member's, and an address's
+ * (visitors behind one address, a school's or a carrier's, share it).
+ */
+const LIVE_CONNECTS = { member: 20, address: 60 };
 /** Live connections one site's object holds at once. */
 const MAX_LIVE_CONNECTIONS = 1000;
 /** Wrong passwords one key accepts an hour (checkPassword). */
@@ -711,6 +716,23 @@ export class SiteData extends DurableObject<SiteDataEnv> {
       });
     if (this.ctx.getWebSockets().length >= MAX_LIVE_CONNECTIONS)
       return new Response("Too many live connections.", { status: 503 });
+    const connecting = request.headers.get("X-Naru-Member") || null;
+    const wait =
+      request.headers.get("X-Naru-Owner") === "1" && !connecting
+        ? 0
+        : this.limitConnects(
+            connecting
+              ? `member:${connecting}`
+              : callerKey(request.headers.get("X-Naru-Client-Ip") ?? undefined),
+            connecting ? LIVE_CONNECTS.member : LIVE_CONNECTS.address,
+          );
+    if (wait) {
+      this.noteRefusal("limited:live_connect");
+      return new Response(
+        "Too many live connections from here this minute. Try again shortly.",
+        { status: 429, headers: { "Retry-After": String(wait) } },
+      );
+    }
     const spent = this.run(() => this.spend("live"));
     if (!spent.ok)
       return new Response(spent.error.message, { status: spent.error.status });
@@ -1396,6 +1418,24 @@ export class SiteData extends DurableObject<SiteDataEnv> {
         ),
       );
     this.readers.counts.set(key, count);
+  }
+
+  /**
+   * Live connections opened a minute by one member or address, in memory:
+   * a page that reconnects in a loop (an old or modified naru.js, a script)
+   * is turned away at the door, before its connection asks for every live
+   * query it holds again. naru.js's own pauses keep a page far below it.
+   * Answers the seconds to wait, or 0 to let it in.
+   */
+  private connects = { minute: 0, counts: new Map<string, number>() };
+  private limitConnects(key: string, limit: number) {
+    const minute = Math.floor(Date.now() / 60000);
+    if (this.connects.minute !== minute)
+      this.connects = { minute, counts: new Map() };
+    const count = (this.connects.counts.get(key) ?? 0) + 1;
+    if (count > limit) return secondsUntil((minute + 1) * 60000);
+    this.connects.counts.set(key, count);
+    return 0;
   }
 
   /**
