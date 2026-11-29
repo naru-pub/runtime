@@ -1,3 +1,4 @@
+import { takeLimitTrips } from "./limit-trips";
 import { DUMP_CONTENT_TYPE } from "./site-data/dump-format";
 import type { DataError } from "./site-data/validation";
 import {
@@ -247,6 +248,12 @@ export async function siteOperation(
     return request.method === "POST"
       ? Response.json({ value: { sites: [...breakers.unnotified] } })
       : failure(405, "Method not allowed.");
+  // Calls stopped for CPU or memory, per site, at most once an hour each
+  // (limit-trips.ts), for the control plane's alerts. Taking them resets them.
+  if (pathname === "/v1/limits/tripped")
+    return request.method === "POST"
+      ? Response.json({ value: { trips: takeLimitTrips() } })
+      : failure(405, "Method not allowed.");
   const match = /^\/v1\/sites\/([^/]+)\/([A-Za-z]+)$/.exec(pathname);
   const site = match && decodeURIComponent(match[1]);
   const operation = match?.[2] as Operation | undefined;
@@ -359,8 +366,7 @@ export async function siteOperation(
       value: (outcome.value as { key: string; until: number }[]).map(
         (trip) => ({
           ...trip,
-          pausedUntil:
-            paused.get(trip.key) === trip.until ? trip.until : null,
+          pausedUntil: paused.get(trip.key) === trip.until ? trip.until : null,
         }),
       ),
     };

@@ -1,3 +1,4 @@
+import { countLimitTrip } from "./limit-trips";
 import { callerKey } from "./addresses";
 import { FunctionRevisions, migrationPath } from "./function-revisions";
 import { DurableObject } from "cloudflare:workers";
@@ -539,7 +540,9 @@ export class SiteData extends DurableObject<SiteDataEnv> {
           counts: calls
             ? { ...counts }
             : Object.fromEntries(
-                Object.entries(counts).filter(([kind]) => !kind.startsWith("call:")),
+                Object.entries(counts).filter(
+                  ([kind]) => !kind.startsWith("call:"),
+                ),
               ),
         })),
     };
@@ -563,7 +566,12 @@ export class SiteData extends DurableObject<SiteDataEnv> {
    */
   private noteTripped(trip: CallTrip) {
     this.noteRefusal(`tripped:${trip}`);
+    // The isolate's own limits, for the operators too (limit-trips.ts).
+    if ((trip === "cpu" || trip === "memory") && this.siteName)
+      countLimitTrip(this.siteName, trip);
   }
+  /** This object's site, as its calls name it: an object holds one site. */
+  private siteName: string | null = null;
   private noteRefusal(kind: string) {
     this.tally(kind);
     const now = Date.now();
@@ -1549,9 +1557,7 @@ export class SiteData extends DurableObject<SiteDataEnv> {
       if (input.callMsPerMinute !== undefined)
         this.setMeta(
           "call_ms_per_minute",
-          input.callMsPerMinute === null
-            ? null
-            : String(input.callMsPerMinute),
+          input.callMsPerMinute === null ? null : String(input.callMsPerMinute),
         );
       return { ...this.usage(), requests: this.requestsThisMonth() };
     });
@@ -2364,6 +2370,7 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     paused?: unknown;
   }): Promise<Outcome<{ result: unknown; tables?: string[] }>> {
     if (input.paused !== undefined) this.paused = pausedList(input.paused);
+    this.siteName = input.site;
     const visitor = input.member === null && input.visitor === true;
     const kind = input.kind;
     const readonly = kind === "query" || kind === "route";
@@ -3521,7 +3528,13 @@ export class SiteData extends DurableObject<SiteDataEnv> {
       // one, under that name, as restore expects it.
       const select = `SELECT ${source.virtual ? "rowid AS rowid, " : ""}* FROM ${from}`;
       this.sql.exec(`CREATE TABLE ${snap} AS ${select} WHERE 0`);
-      return { table: source.table, snap, from, select, key: this.copyKey(source) };
+      return {
+        table: source.table,
+        snap,
+        from,
+        select,
+        key: this.copyKey(source),
+      };
     });
     return { schema: objects.map((object) => object.sql), tables };
   }
@@ -3585,7 +3598,8 @@ export class SiteData extends DurableObject<SiteDataEnv> {
             )
             .raw(),
         ][0] ?? null;
-      const range = bound === null ? from : [...from, `${key} <= ${values(bound.length)}`];
+      const range =
+        bound === null ? from : [...from, `${key} <= ${values(bound.length)}`];
       this.sql.exec(
         `INSERT INTO ${table.snap} ${table.select}${range.length ? ` WHERE ${range.join(" AND ")}` : ""} ORDER BY ${table.key.join(", ")}`,
         ...(after ?? []),
