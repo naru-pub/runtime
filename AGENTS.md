@@ -18,3 +18,9 @@ handoff) is the source; `sdk/files/<version>/` is what it emits and what Naru
 serves. Run `pnpm sdk:build` after editing a version
 still in `sdk/scripts/emit.mjs`'s `VERSIONS`, and commit both. A frozen
 version's files are checked byte for byte (`sdk/spec/frozen-sdk.test.mjs`).
+
+## Formatting
+
+Prettier's defaults (`.prettierrc.json`), on what `.prettierignore` leaves:
+run `pnpm format` before committing; CI runs `pnpm format:check`. Markdown
+is left as written.

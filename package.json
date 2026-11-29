@@ -4,6 +4,8 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p sdk",
     "sdk:build": "node sdk/scripts/emit.mjs",
     "sdk:check": "node sdk/scripts/emit.mjs --check",

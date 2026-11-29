@@ -20,6 +20,8 @@ jobs:
       - run: npm install --global pnpm@11.5.2
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      # Formatted as .prettierrc.json and .prettierignore say: `pnpm format`.
+      - run: pnpm format:check
       - run: pnpm test
       # The committed SDK build is what its source emits now; a TypeScript or
       # Prettier bump that changes it shows up here rather than in a later
