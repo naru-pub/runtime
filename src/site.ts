@@ -36,6 +36,8 @@ import {
   tripped,
   type CallFigures,
   type CallTrip,
+  type TrippedCall,
+  callOf,
   workerCode,
   type Host,
   type Loader,
@@ -596,11 +598,11 @@ export class SiteData extends DurableObject<SiteDataEnv> {
    * `tripped:<limit>`, written as refusals are. Every caller's, the owner's
    * too: it says what the limit stops, not what the site's traffic meets.
    */
-  private noteTripped(trip: CallTrip) {
+  private noteTripped(trip: CallTrip, call?: TrippedCall) {
     this.noteRefusal(`tripped:${trip}`);
     // The isolate's own limits, for the operators too (limit-trips.ts).
     if ((trip === "cpu" || trip === "memory") && this.siteName)
-      countLimitTrip(this.siteName, trip);
+      countLimitTrip(this.siteName, trip, call);
   }
   /** This object's site, as its calls name it: an object holds one site. */
   private siteName: string | null = null;
@@ -1050,7 +1052,7 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     const limit = limitOf.get(error);
     if (limit) this.noteLimited(limit);
     const trip = tripOf.get(error);
-    if (trip) this.noteTripped(trip);
+    if (trip) this.noteTripped(trip, callOf.get(error));
     return {
       ok: false,
       error: {

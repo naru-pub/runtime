@@ -12,6 +12,8 @@
 // a limit is one message an hour, not one a minute. A restart loses what was
 // not taken yet, which only delays nothing: these are for noticing.
 
+import type { TrippedCall } from "./functions";
+
 export type LimitTrip = "cpu" | "memory";
 
 export type LimitTally = {
@@ -20,6 +22,11 @@ export type LimitTally = {
   memory: number;
   /** When the first of these was (ms), since the site was last handed over. */
   since: number;
+  /**
+   * Which functions were stopped, and how often, as `queries/shop:list`, with
+   * ` (owner)` when the site's owner called it; at most MAX_FUNCTIONS.
+   */
+  functions: Record<string, number>;
 };
 
 /** How long after a site is handed over before it is again. */
@@ -27,24 +34,43 @@ export const LIMIT_TRIPS_EVERY_MS = 60 * 60 * 1000;
 // Bounded, as breakers' and notifications' sets are: past this, a site not
 // yet counted is not counted.
 const MAX_SITES = 10_000;
+const MAX_FUNCTIONS = 10;
 
-type Entry = { cpu: number; memory: number; since: number; takenAt: number };
+type Entry = {
+  cpu: number;
+  memory: number;
+  since: number;
+  takenAt: number;
+  functions: Map<string, number>;
+};
 const tallies = new Map<string, Entry>();
 
-/** The site's object stopped a call at `trip`. */
+/** The site's object stopped a call (of `call`, when known) at `trip`. */
 export function countLimitTrip(
   site: string,
   trip: LimitTrip,
+  call?: TrippedCall,
   now = Date.now(),
 ) {
   let entry = tallies.get(site);
   if (!entry) {
     if (tallies.size >= MAX_SITES) return;
-    entry = { cpu: 0, memory: 0, since: now, takenAt: -Infinity };
+    entry = {
+      cpu: 0,
+      memory: 0,
+      since: now,
+      takenAt: -Infinity,
+      functions: new Map(),
+    };
     tallies.set(site, entry);
   }
   if (!entry.cpu && !entry.memory) entry.since = now;
   entry[trip] += 1;
+  if (!call) return;
+  const fn = call.owner ? `${call.fn} (owner)` : call.fn;
+  const counted = entry.functions.get(fn);
+  if (counted !== undefined) entry.functions.set(fn, counted + 1);
+  else if (entry.functions.size < MAX_FUNCTIONS) entry.functions.set(fn, 1);
 }
 
 /**
@@ -66,8 +92,10 @@ export function takeLimitTrips(now = Date.now()): LimitTally[] {
       cpu: entry.cpu,
       memory: entry.memory,
       since: entry.since,
+      functions: Object.fromEntries(entry.functions),
     });
     entry.cpu = entry.memory = 0;
+    entry.functions.clear();
     entry.takenAt = now;
   }
   return taken;

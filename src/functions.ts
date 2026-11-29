@@ -119,6 +119,13 @@ export type CallTrip =
   | "memory"
   | "statement";
 export const tripOf = new WeakMap<DataError, CallTrip>();
+/**
+ * The function a limit of the isolate's own (cpu, memory) stopped, as
+ * `queries/shop:list`, and whether its site's owner called it: for the
+ * operators (limit-trips.ts).
+ */
+export type TrippedCall = { fn: string; owner: boolean };
+export const callOf = new WeakMap<DataError, TrippedCall>();
 export const tripped = <E extends DataError>(trip: CallTrip, error: E) => {
   tripOf.set(error, trip);
   return error;
@@ -451,6 +458,14 @@ function runtimeFailure(error: unknown): DataError | undefined {
   return undefined;
 }
 
+function stoppedIn(invocation: Invocation, error: DataError) {
+  callOf.set(error, {
+    fn: `${invocation.filename.replace(/\.js$/, "")}:${invocation.name}`,
+    owner: invocation.owner === true,
+  });
+  return error;
+}
+
 /**
  * Runs `invocation` in the release's isolate (`code`), with `host` for its
  * ctx. Returns what it returned (or resolved with), parsed from its JSON.
@@ -492,7 +507,7 @@ export async function runFunction(
     if (state.error) throw state.error;
     if (error instanceof DataError) throw error;
     const limit = runtimeFailure(error);
-    if (limit) throw limit;
+    if (limit) throw stoppedIn(invocation, limit);
     throw error;
   } finally {
     clearTimeout(timer);
@@ -508,7 +523,8 @@ export async function runFunction(
   if ("fail" in answer) throw siteFailure(answer.fail);
   if ("error" in answer) {
     const limit = runtimeFailure(answer.error.message);
-    throw limit ?? failed(`${answer.error.name}: ${answer.error.message}`);
+    if (limit) throw stoppedIn(invocation, limit);
+    throw failed(`${answer.error.name}: ${answer.error.message}`);
   }
   if ("unawaited" in answer)
     throw failed(`it did not await ctx.${answer.unawaited}.`);
