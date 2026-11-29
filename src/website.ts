@@ -22,6 +22,13 @@ import { admit, breakers, settle, type CallIdentity } from "./breaker";
 import { OWNER_TICKET, verifyLiveTicket } from "./site-data/live-ticket";
 import type { Outcome, Served } from "./types";
 
+/**
+ * How long a visitor's browser waits for a call (naru.js's
+ * REQUEST_TIMEOUT_MS): the site's object does not run one whose turn comes
+ * later (site.ts `callerGone`).
+ */
+const VISITOR_WAIT_MS = 15_000;
+
 // The public data API, sdk.naru.pub/api/data/v1/<site>/..., answered by
 // workerd on Naru's servers and in naru-dev (dev.ts), where site
 // databases live; the Worker on Cloudflare has none and never routes here.
@@ -142,6 +149,7 @@ async function visit(
         args: body?.args ?? null,
         clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
         paused,
+        deadline: Date.now() + VISITOR_WAIT_MS,
       })) as typeof outcome;
     } catch (error) {
       settle(env.SITES, ctx, site, call, error);

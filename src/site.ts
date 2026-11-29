@@ -409,6 +409,16 @@ const MAX_LIVE_CONNECTIONS = 1000;
 /** Wrong passwords one key accepts an hour (checkPassword). */
 const PASSWORD_FAILURES_PER_HOUR = 10;
 
+/**
+ * A call whose turn came after its caller stopped waiting (`deadline`):
+ * whoever asked has already answered someone, so it is not run.
+ */
+const callerGone = () =>
+  new DataError(
+    503,
+    "The call waited too long for its turn and was not run. Try again shortly.",
+    "UNAVAILABLE",
+  );
 const unpublished = () =>
   new DataError(503, "Site functions have not been published.", "UNAVAILABLE");
 
@@ -2403,7 +2413,15 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     live?: "subscribe" | "refresh";
     /** The site's paused statements (breaker.ts), from the Worker. */
     paused?: unknown;
+    /**
+     * When its caller stops waiting (ms): a call whose turn comes later is
+     * not run (callerGone).
+     */
+    deadline?: number;
   }): Promise<Outcome<{ result: unknown; tables?: string[] }>> {
+    const late = () =>
+      input.deadline !== undefined && Date.now() >= input.deadline;
+    if (late()) return this.failure(callerGone());
     if (input.paused !== undefined) this.paused = pausedList(input.paused);
     this.siteName = input.site;
     const visitor = input.member === null && input.visitor === true;
@@ -2435,6 +2453,8 @@ export class SiteData extends DurableObject<SiteDataEnv> {
         });
       throw error;
     }
+    // Its code loaded, which may have waited behind other calls.
+    if (late()) return this.failure(callerGone());
     const admitted = this.run(() => {
       this.claim(input.ownerId);
       // A live refresh is the site's doing, after a write the budget
@@ -2496,11 +2516,21 @@ export class SiteData extends DurableObject<SiteDataEnv> {
         figures,
       );
     let outcome: Outcome<{ result: unknown; tables?: string[] }>;
+    let gone = false;
     try {
-      outcome = await this.transact(async () => ({
-        result: await (counted ? this.meteredAsync(run) : run()),
-        ...(input.live ? { tables: [...tables.read].sort() } : {}),
-      }));
+      outcome = await this.transact(async () => {
+        // Its turn at last, after every call before it: one whose caller
+        // has gone is dropped unrun, so a backlog drains instead of each
+        // call in it running for no one while new ones queue behind.
+        if (late()) {
+          gone = true;
+          throw callerGone();
+        }
+        return {
+          result: await (counted ? this.meteredAsync(run) : run()),
+          ...(input.live ? { tables: [...tables.read].sort() } : {}),
+        };
+      });
     } catch (error) {
       // Not the code's doing: the runtime failed to run it.
       console.error("A site function's isolate failed", error);
@@ -2513,6 +2543,8 @@ export class SiteData extends DurableObject<SiteDataEnv> {
         },
       };
     }
+    // Nothing ran, so there is no call to count.
+    if (gone) return outcome;
     this.noteCall({
       ms: performance.now() - started,
       object_ms: figures.objectMs,
@@ -2556,6 +2588,8 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     clientIp?: string;
     kind: "query" | "mutation";
     paused?: unknown;
+    /** When the visitor's browser stops waiting (ms). */
+    deadline?: number;
   }): Promise<Outcome<{ pass: true } | { pass?: undefined; result: unknown }>> {
     const ownerId = this.meta("owner_id");
     const until = this.meta("entitled_until");

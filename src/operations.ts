@@ -175,6 +175,27 @@ function dispatch(
   }
 }
 
+/**
+ * How long the caller waits for an answer, as it says (`Naru-Wait-Ms`, the
+ * control plane's timeout): the call's deadline, counted from now on this
+ * machine's clock, so the caller's clock never matters. Past it the site's
+ * object does not run the call (site.ts `callerGone`).
+ */
+export function deadlineOf(
+  request: Request,
+  given?: unknown,
+  now = Date.now(),
+) {
+  const ms = Number(request.headers.get("Naru-Wait-Ms"));
+  const waits = Number.isFinite(ms) && ms > 0 ? now + ms : Infinity;
+  // One the caller set itself (a test, say) stands when it is sooner.
+  const deadline = Math.min(
+    waits,
+    typeof given === "number" && Number.isFinite(given) ? given : Infinity,
+  );
+  return deadline === Infinity ? {} : { deadline };
+}
+
 /** The site's function a call or a render runs, as breakers name it. */
 function callOf(operation: string, input: unknown): CallIdentity | null {
   const given = input as {
@@ -305,7 +326,14 @@ export async function siteOperation(
           headers: { "Retry-After": String(admitted.refusal.retryAfter) },
         },
       );
-    input = { ...(input as object), site, paused: admitted.paused };
+    input = {
+      ...(input as object),
+      site,
+      paused: admitted.paused,
+      ...(operation === "call"
+        ? deadlineOf(request, (input as { deadline?: unknown }).deadline)
+        : {}),
+    };
   }
   // The owner lets a paused statement (or all) run again: forgotten here,
   // and the object told what is still paused.
