@@ -9,7 +9,10 @@
 // control plane's edge-breaker-alerts pass takes them (/v1/limits/tripped),
 // from every shard through the router. A site is handed over at most once an
 // hour: what it trips meanwhile adds to its next count, so a site hammering
-// a limit is one message an hour, not one a minute. A restart loses what was
+// a limit is one message an hour, not one a minute. And only once it has
+// tripped MIN_LIMIT_TRIPS times within an hour of the first: a lone trip of
+// a cheap call is a pause in a busy isolate (the budget is wall time while
+// the isolate is locked), not broken code, and fewer are forgotten. A restart loses what was
 // not taken yet, which only delays nothing: these are for noticing.
 
 import type { TrippedCall } from "./functions";
@@ -31,6 +34,8 @@ export type LimitTally = {
 
 /** How long after a site is handed over before it is again. */
 export const LIMIT_TRIPS_EVERY_MS = 60 * 60 * 1000;
+/** Trips, CPU and memory together, a site has before it is handed over. */
+export const MIN_LIMIT_TRIPS = 3;
 // Bounded, as breakers' and notifications' sets are: past this, a site not
 // yet counted is not counted.
 const MAX_SITES = 10_000;
@@ -74,8 +79,9 @@ export function countLimitTrip(
 }
 
 /**
- * The sites with trips counted that were not handed over in the last
- * LIMIT_TRIPS_EVERY_MS, and their counts, which start again from zero.
+ * The sites with MIN_LIMIT_TRIPS counted that were not handed over in the
+ * last LIMIT_TRIPS_EVERY_MS, and their counts, which start again from zero.
+ * Fewer, an hour after the first of them, are dropped.
  */
 export function takeLimitTrips(now = Date.now()): LimitTally[] {
   const taken: LimitTally[] = [];
@@ -84,6 +90,13 @@ export function takeLimitTrips(now = Date.now()): LimitTally[] {
     if (!entry.cpu && !entry.memory) {
       // Nothing since it was last handed over: forgotten once it could be again.
       if (due) tallies.delete(site);
+      continue;
+    }
+    if (entry.cpu + entry.memory < MIN_LIMIT_TRIPS) {
+      if (now - entry.since >= LIMIT_TRIPS_EVERY_MS) {
+        entry.cpu = entry.memory = 0;
+        entry.functions.clear();
+      }
       continue;
     }
     if (!due) continue;

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import {
   LIMIT_TRIPS_EVERY_MS,
+  MIN_LIMIT_TRIPS,
   countLimitTrip,
   resetLimitTrips,
   takeLimitTrips,
@@ -9,21 +10,27 @@ import {
 const HOUR = LIMIT_TRIPS_EVERY_MS;
 beforeEach(() => resetLimitTrips());
 
+/** Enough trips of `trip` at `at` for `site` to be handed over. */
+const trips = (site: string, trip: "cpu" | "memory", at: number) => {
+  for (let i = 0; i < MIN_LIMIT_TRIPS; i++)
+    countLimitTrip(site, trip, undefined, at);
+};
+
 describe("calls stopped for CPU or memory", () => {
   test("are handed over per site, with when they began, and start again", () => {
     countLimitTrip("alice", "cpu", undefined, 1000);
     countLimitTrip("alice", "cpu", undefined, 2000);
     countLimitTrip("alice", "memory", undefined, 3000);
-    countLimitTrip("bob", "memory", undefined, 4000);
+    trips("bob", "memory", 4000);
     expect(takeLimitTrips(5000)).toEqual([
       { site: "alice", cpu: 2, memory: 1, since: 1000, functions: {} },
-      { site: "bob", cpu: 0, memory: 1, since: 4000, functions: {} },
+      { site: "bob", cpu: 0, memory: 3, since: 4000, functions: {} },
     ]);
     expect(takeLimitTrips(6000)).toEqual([]);
   });
 
   test("a site is handed over at most once an hour, with what it tripped meanwhile", () => {
-    countLimitTrip("alice", "cpu", undefined, 0);
+    trips("alice", "cpu", 0);
     expect(takeLimitTrips(1000)).toHaveLength(1);
     for (let i = 0; i < 50; i++)
       countLimitTrip("alice", "cpu", undefined, 2000 + i);
@@ -34,12 +41,27 @@ describe("calls stopped for CPU or memory", () => {
   });
 
   test("a site quiet past the hour is forgotten, and counted afresh", () => {
-    countLimitTrip("alice", "memory", undefined, 0);
+    trips("alice", "memory", 0);
     takeLimitTrips(0);
     expect(takeLimitTrips(HOUR)).toEqual([]);
-    countLimitTrip("alice", "cpu", undefined, 2 * HOUR);
+    trips("alice", "cpu", 2 * HOUR);
     expect(takeLimitTrips(2 * HOUR + 1)).toEqual([
-      { site: "alice", cpu: 1, memory: 0, since: 2 * HOUR, functions: {} },
+      { site: "alice", cpu: 3, memory: 0, since: 2 * HOUR, functions: {} },
+    ]);
+  });
+
+  test("fewer than MIN_LIMIT_TRIPS within an hour of the first are dropped", () => {
+    countLimitTrip("alice", "cpu", undefined, 0);
+    countLimitTrip("alice", "memory", undefined, 1000);
+    expect(takeLimitTrips(2000)).toEqual([]);
+    expect(takeLimitTrips(HOUR)).toEqual([]);
+    // The two are gone: a third trip later starts a fresh count.
+    countLimitTrip("alice", "cpu", undefined, HOUR + 1);
+    expect(takeLimitTrips(HOUR + 2)).toEqual([]);
+    countLimitTrip("alice", "cpu", undefined, HOUR + 3);
+    countLimitTrip("alice", "cpu", undefined, HOUR + 4);
+    expect(takeLimitTrips(HOUR + 5)).toEqual([
+      { site: "alice", cpu: 3, memory: 0, since: HOUR + 1, functions: {} },
     ]);
   });
 
