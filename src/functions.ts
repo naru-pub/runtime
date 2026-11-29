@@ -220,11 +220,28 @@ export default class extends WorkerEntrypoint {
   async run(call, host) {
     const unused = new Map();
     let queue = Promise.resolve();
+    // Each target an operation answers with is this isolate's to dispose
+    // (the first, a parameter, workerd disposes when run returns): one left
+    // to the GC holds the object's side until it runs, and workerd logs it.
+    // The last goes once the call has ended and no operation is under way.
+    let owned = false, busy = false, ended = false;
+    const release = () => {
+      if (owned) host[Symbol.dispose]();
+      owned = false;
+    };
     const send = (operation, args) => {
       const answer = queue.then(async () => {
-        const { value, next } = await host.op(operation, args);
-        host = next;
-        return value;
+        busy = true;
+        try {
+          const { value, next } = await host.op(operation, args);
+          release();
+          host = next;
+          owned = true;
+          return value;
+        } finally {
+          busy = false;
+          if (ended) release();
+        }
       });
       queue = answer.then(() => {}, () => {});
       return answer;
@@ -275,24 +292,32 @@ export default class extends WorkerEntrypoint {
       // A notification in the Naru app for members, sent once the call commits.
       ...(mutation ? { notify: operation("notify") } : {}),
     });
+    const answer = async (fn) => {
+      let result;
+      try {
+        // No arguments arrive as undefined, so default parameters apply:
+        // \`function f(ctx, { board } = {})\` works when the page sends none.
+        result = JSON.stringify((await fn(ctx, call.args === null ? undefined : call.args)) ?? null);
+      } catch (error) {
+        if (failure) return { fail: failure };
+        return { error: { name: String(error?.name ?? "Error"), message: String(error?.message ?? error) } };
+      }
+      if (failure) return { fail: failure };
+      // What the code started but never awaited ends before the call does.
+      await queue;
+      const unawaited = unused.values().next().value;
+      if (unawaited !== undefined) return { unawaited };
+      return { result };
+    };
     const module = entries[call.filename];
     const fn = module && Object.hasOwn(module, call.name) ? module[call.name] : undefined;
     if (typeof fn !== "function") return { missing: true };
-    let result;
     try {
-      // No arguments arrive as undefined, so default parameters apply:
-      // \`function f(ctx, { board } = {})\` works when the page sends none.
-      result = JSON.stringify((await fn(ctx, call.args === null ? undefined : call.args)) ?? null);
-    } catch (error) {
-      if (failure) return { fail: failure };
-      return { error: { name: String(error?.name ?? "Error"), message: String(error?.message ?? error) } };
+      return await answer(fn);
+    } finally {
+      ended = true;
+      if (!busy) release();
     }
-    if (failure) return { fail: failure };
-    // What the code started but never awaited ends before the call does.
-    await queue;
-    const unawaited = unused.values().next().value;
-    if (unawaited !== undefined) return { unawaited };
-    return { result };
   }
 }
 `;

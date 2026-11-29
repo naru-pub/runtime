@@ -96,6 +96,7 @@ ${modules.join("\n")}
       },
     },
   );
+  worker.stderr?.on("data", (chunk) => (logged += chunk));
   for (let i = 0; i < 100; i++) {
     try {
       await fetch(`${origin}/wallets`);
@@ -124,6 +125,9 @@ type Result =
       thrown?: string;
       operations: string[];
     };
+
+/** What workerd has written to stderr. */
+let logged = "";
 
 let objects = 0;
 /** A fresh object (scratch table) for each test that writes. */
@@ -156,6 +160,26 @@ const wallets = async (object: string) =>
   (await fetch(`${origin}/wallets?object=${object}`)).json();
 
 describe("calling", () => {
+  test("site code disposes the stubs its ctx operations hand it", async () => {
+    // Each operation answers with the target for the next; one dropped
+    // undisposed is reported once the isolate's GC finds it.
+    for (let i = 0; i < 20; i++) {
+      const result = await call(
+        `export async function f(ctx) {
+          for (let i = 0; i < 300; i++) await ctx.sql("SELECT 1 AS one");
+          let junk = [];
+          for (let i = 0; i < 200_000; i++) junk.push({ i, s: "x" + i });
+          return junk.length;
+        }`,
+        "f",
+        { kind: "query" },
+      );
+      expect(result).toMatchObject({ ok: true });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(logged).not.toContain("RPC stub was not disposed");
+  }, 60_000);
+
   test("site code gets ctx and its arguments, and returns JSON", async () => {
     expect(
       await call(
