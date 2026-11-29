@@ -32,19 +32,13 @@ import { connect, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { parseFilterQuery } from "../../src/site-data/filters";
-import {
-  OWNER_TICKET,
-  signLiveTicket,
-} from "../../src/site-data/live-ticket";
+import { OWNER_TICKET, signLiveTicket } from "../../src/site-data/live-ticket";
 import {
   CALLS,
   publicResult,
   websiteCondition,
 } from "../../src/site-data/protocol";
-import {
-  DataError,
-  functionReference,
-} from "../../src/site-data/validation";
+import { DataError, functionReference } from "../../src/site-data/validation";
 import {
   NO_ROUTES,
   routeAnswer,

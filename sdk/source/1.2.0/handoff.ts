@@ -74,7 +74,8 @@ export interface Proposal {
 }
 
 /** The owner's answer: applied, with the site's address, or not. */
-export type ProposalResult = { applied: true; url: string } | { applied: false };
+export type ProposalResult =
+  { applied: true; url: string } | { applied: false };
 
 const CONTROL_PLANE = "https://naru.pub";
 
@@ -109,7 +110,10 @@ interface AppleHandler {
 }
 interface AndroidListener {
   postMessage(message: string): void;
-  addEventListener(type: "message", listener: (event: { data: string }) => void): void;
+  addEventListener(
+    type: "message",
+    listener: (event: { data: string }) => void,
+  ): void;
 }
 type Bridge = (message: AppMessage) => Promise<ProposalResult>;
 
@@ -235,7 +239,9 @@ export function propose(proposal: Proposal): Promise<ProposalResult> {
  * be transparent), so it carries no metadata, location included.
  */
 export async function photo(file: Blob, max = 1600): Promise<Blob> {
-  const image = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const image = await createImageBitmap(file, {
+    imageOrientation: "from-image",
+  });
   const scale = Math.min(1, max / Math.max(image.width, image.height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(image.width * scale));
@@ -245,7 +251,8 @@ export async function photo(file: Blob, max = 1600): Promise<Blob> {
   const png = /png|gif|webp/.test(file.type);
   return new Promise((resolve, reject) =>
     canvas.toBlob(
-      (blob) => (blob ? resolve(blob) : reject(new Error("Could not read the photo."))),
+      (blob) =>
+        blob ? resolve(blob) : reject(new Error("Could not read the photo.")),
       png ? "image/png" : "image/jpeg",
       0.82,
     ),

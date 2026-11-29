@@ -61,7 +61,9 @@ export class Harness extends DurableObject<Env> {
                 key,
                 value instanceof ArrayBuffer
                   ? {
-                      $blob: btoa(String.fromCharCode(...new Uint8Array(value))),
+                      $blob: btoa(
+                        String.fromCharCode(...new Uint8Array(value)),
+                      ),
                     }
                   : value,
               ]),

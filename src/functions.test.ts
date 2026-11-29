@@ -39,7 +39,9 @@ beforeAll(async () => {
       name: "naru-functions-harness",
       main: join(runtime, "src/functions.harness.ts"),
       compatibility_date: "2026-10-01",
-      durable_objects: { bindings: [{ name: "HARNESS", class_name: "Harness" }] },
+      durable_objects: {
+        bindings: [{ name: "HARNESS", class_name: "Harness" }],
+      },
       exports: { Harness: { type: "durable-object", storage: "sqlite" } },
       worker_loaders: [{ binding: "LOADER" }],
     }),
@@ -205,15 +207,36 @@ describe("calling", () => {
     const keys = "export function f(ctx) { return Object.keys(ctx); }";
     for (const kind of ["query", "route"] as const)
       expect(await call(keys, "f", { kind })).toMatchObject({
-        result: ["member", "owner", "ownerName", "now", "fail", "sql", "passwords"],
+        result: [
+          "member",
+          "owner",
+          "ownerName",
+          "now",
+          "fail",
+          "sql",
+          "passwords",
+        ],
       });
     expect(await call(keys, "f")).toMatchObject({
-      result: ["member", "owner", "ownerName", "now", "fail", "sql", "passwords", "notify"],
+      result: [
+        "member",
+        "owner",
+        "ownerName",
+        "now",
+        "fail",
+        "sql",
+        "passwords",
+        "notify",
+      ],
     });
     expect(
-      await call("export function f(ctx) { return Object.keys(ctx.passwords); }", "f", {
-        kind: "query",
-      }),
+      await call(
+        "export function f(ctx) { return Object.keys(ctx.passwords); }",
+        "f",
+        {
+          kind: "query",
+        },
+      ),
     ).toMatchObject({ result: ["verify"] });
   });
 
@@ -228,9 +251,14 @@ describe("calling", () => {
   });
 
   test("undefined is null, no arguments are undefined, and only own exports are functions", async () => {
-    expect(await call("export function f() {}", "f")).toMatchObject({ result: null });
+    expect(await call("export function f() {}", "f")).toMatchObject({
+      result: null,
+    });
     expect(
-      await call("export function f(ctx, { board } = { board: 'free' }) { return board; }", "f"),
+      await call(
+        "export function f(ctx, { board } = { board: 'free' }) { return board; }",
+        "f",
+      ),
     ).toMatchObject({ result: "free" });
     for (const name of ["value", "toString", "constructor", "nope"])
       expect(await call("export const value = 1;", name)).toMatchObject({
@@ -267,7 +295,10 @@ describe("calling", () => {
 
   test("code that throws is Naru's 400, which says what it threw", async () => {
     expect(
-      await call("export function f() { throw new TypeError('sold out'); }", "f"),
+      await call(
+        "export function f() { throw new TypeError('sold out'); }",
+        "f",
+      ),
     ).toMatchObject({
       ok: false,
       status: 400,
@@ -277,7 +308,10 @@ describe("calling", () => {
 
   test("a result over 1 MiB is refused", async () => {
     expect(
-      await call("export function f() { return 'x'.repeat(1024 * 1024 + 1); }", "f"),
+      await call(
+        "export function f() { return 'x'.repeat(1024 * 1024 + 1); }",
+        "f",
+      ),
     ).toMatchObject({ ok: false, message: /larger than 1 MiB/ });
   });
 
@@ -390,8 +424,14 @@ describe("ctx", () => {
 
   test("every operation's promise must be used", async () => {
     expect(
-      await call("export function f(ctx) { ctx.sql('SELECT 1'); return 1; }", "f"),
-    ).toMatchObject({ ok: false, message: "Function failed: it did not await ctx.sql." });
+      await call(
+        "export function f(ctx) { ctx.sql('SELECT 1'); return 1; }",
+        "f",
+      ),
+    ).toMatchObject({
+      ok: false,
+      message: "Function failed: it did not await ctx.sql.",
+    });
     expect(
       await call(
         "export async function f(ctx) { if (!ctx.passwords.verify('a', 'hash:a', 'k')) return 'never'; return 'always'; }",
@@ -490,7 +530,10 @@ describe("the isolate", () => {
 
   test("code awaiting what never settles fails, and so does a call past its time", async () => {
     expect(
-      await call("export async function f() { await new Promise(() => {}); }", "f"),
+      await call(
+        "export async function f() { await new Promise(() => {}); }",
+        "f",
+      ),
     ).toMatchObject({ ok: false, status: 400 });
     const object = fresh();
     const late = await call(
@@ -501,30 +544,44 @@ describe("the isolate", () => {
       "f",
       { object },
     );
-    expect(late).toMatchObject({ ok: false, message: "Function failed: it ran too long." });
+    expect(late).toMatchObject({
+      ok: false,
+      message: "Function failed: it ran too long.",
+    });
     // Its ctx answers nothing once the call has ended.
     await new Promise((resolve) => setTimeout(resolve, 1000));
     expect(await wallets(object)).toEqual([]);
   });
 
-  test.runIf(naru)("Naru's workerd stops code past its CPU or memory", async () => {
-    const object = fresh();
-    for (const [source, message] of [
-      ["export function f() { for (;;) {} }", "it ran too long."],
-      ["export async function f() { for (;;) await null; }", "it ran too long."],
-      ["export function f() { return /(a+)+$/.test('a'.repeat(40) + 'b'); }", "it ran too long."],
-      [
-        "export async function f(ctx) { await ctx.sql(\"INSERT INTO wallets (id, balance) VALUES ('x', 1)\"); for (;;) {} }",
-        "it ran too long.",
-      ],
-    ])
-      expect(await call(source, "f", { object })).toMatchObject({
-        ok: false,
-        message: `Function failed: ${message}`,
+  test.runIf(naru)(
+    "Naru's workerd stops code past its CPU or memory",
+    async () => {
+      const object = fresh();
+      for (const [source, message] of [
+        ["export function f() { for (;;) {} }", "it ran too long."],
+        [
+          "export async function f() { for (;;) await null; }",
+          "it ran too long.",
+        ],
+        [
+          "export function f() { return /(a+)+$/.test('a'.repeat(40) + 'b'); }",
+          "it ran too long.",
+        ],
+        [
+          "export async function f(ctx) { await ctx.sql(\"INSERT INTO wallets (id, balance) VALUES ('x', 1)\"); for (;;) {} }",
+          "it ran too long.",
+        ],
+      ])
+        expect(await call(source, "f", { object })).toMatchObject({
+          ok: false,
+          message: `Function failed: ${message}`,
+        });
+      expect(await wallets(object)).toEqual([]);
+      expect(
+        await call("export function f() { return 1; }", "f"),
+      ).toMatchObject({
+        result: 1,
       });
-    expect(await wallets(object)).toEqual([]);
-    expect(await call("export function f() { return 1; }", "f")).toMatchObject({
-      result: 1,
-    });
-  });
+    },
+  );
 });

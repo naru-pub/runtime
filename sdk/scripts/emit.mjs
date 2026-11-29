@@ -111,31 +111,33 @@ async function readable(name, text, source) {
 
 let stale = false;
 for (const version of VERSIONS)
-for (const module of ["naru", "handoff"]) {
-  const source = join(root, "source", version, `${module}.ts`);
-  if (module !== "naru" && !existsSync(source)) continue;
-  const emitted = emit(source);
-  const parsed = parse(source, await readFile(source, "utf8"));
-  for (const name of [`${module}.js`, `${module}.d.ts`]) {
-    const output = join(root, "files", version, name);
-    const text = emitted.get(name);
-    if (text === undefined) throw new Error(`No ${name} was emitted.`);
-    const contents = await readable(output, text, parsed);
-    const existing = await readFile(output, "utf8").catch(() => null);
-    const path = relative(root, output);
-    if (existing === contents) {
-      console.log(`sdk:${check ? "check" : "build"} ${path}: up to date`);
-      continue;
+  for (const module of ["naru", "handoff"]) {
+    const source = join(root, "source", version, `${module}.ts`);
+    if (module !== "naru" && !existsSync(source)) continue;
+    const emitted = emit(source);
+    const parsed = parse(source, await readFile(source, "utf8"));
+    for (const name of [`${module}.js`, `${module}.d.ts`]) {
+      const output = join(root, "files", version, name);
+      const text = emitted.get(name);
+      if (text === undefined) throw new Error(`No ${name} was emitted.`);
+      const contents = await readable(output, text, parsed);
+      const existing = await readFile(output, "utf8").catch(() => null);
+      const path = relative(root, output);
+      if (existing === contents) {
+        console.log(`sdk:${check ? "check" : "build"} ${path}: up to date`);
+        continue;
+      }
+      if (check) {
+        stale = true;
+        console.error(
+          `${path} is not what source/${version}/${module}.ts emits.`,
+        );
+        continue;
+      }
+      await writeFile(output, contents);
+      console.log(`sdk:build ${path}: written`);
     }
-    if (check) {
-      stale = true;
-      console.error(`${path} is not what source/${version}/${module}.ts emits.`);
-      continue;
-    }
-    await writeFile(output, contents);
-    console.log(`sdk:build ${path}: written`);
   }
-}
 if (stale) {
   console.error("Run `pnpm sdk:build` and commit the result.");
   process.exit(1);

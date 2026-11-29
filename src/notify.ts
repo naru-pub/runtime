@@ -38,7 +38,8 @@ export interface Notification {
   path: string;
 }
 
-const invalid = (message: string) => new DataError(400, `ctx.notify: ${message}`);
+const invalid = (message: string) =>
+  new DataError(400, `ctx.notify: ${message}`);
 
 /** ctx.notify's arguments, checked: the guest's values are not trusted. */
 export function notification(members: unknown, message: unknown): Notification {
@@ -52,10 +53,12 @@ export function notification(members: unknown, message: unknown): Notification {
     throw invalid(`at most ${MAX_NOTIFY_RECIPIENTS} members a call.`);
   if (!message || typeof message !== "object" || Array.isArray(message))
     throw invalid("the second argument is { title, body?, path? }.");
-  const { title, body = "", path = "/", ...rest } = message as Record<
-    string,
-    unknown
-  >;
+  const {
+    title,
+    body = "",
+    path = "/",
+    ...rest
+  } = message as Record<string, unknown>;
   if (Object.keys(rest).length)
     throw invalid(`unknown field ${Object.keys(rest)[0]}.`);
   // Titles and bodies carry what members wrote, whose length the site cannot

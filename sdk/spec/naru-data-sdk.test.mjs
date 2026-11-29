@@ -6,9 +6,7 @@ import { browser as page } from "./sdk-browser.mjs";
 // through naru-data-sdk-<version>.test.mjs, which set the version and import
 // this file.
 const VERSION = process.env.NARU_SDK_VERSION ?? "1.0.0";
-const { createNaru, NaruError } = await import(
-  `../files/${VERSION}/naru.js`
-);
+const { createNaru, NaruError } = await import(`../files/${VERSION}/naru.js`);
 
 const collection = (name, options) => createNaru(options).collection(name);
 const adminSession = (options) => createNaru(options).auth.session();

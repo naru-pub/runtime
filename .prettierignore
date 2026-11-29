@@ -1,0 +1,11 @@
+# Prettier's defaults (.prettierrc.json), on everything but these, besides
+# what .gitignore leaves out. CI checks (.github/workflows/ci.yml).
+
+# Prose: hand-wrapped, with tables prettier would pad.
+*.md
+pnpm-lock.yaml
+# Emitted from sdk/source/ (sdk/scripts/emit.mjs).
+sdk/files/
+# Frozen: sites load these versions' bytes (sdk/spec/frozen-sdk.test.mjs).
+sdk/source/1.0.0/
+sdk/source/1.1.0/

@@ -19,10 +19,7 @@ import {
 import type { SiteData } from "./site";
 import { interruptedCall } from "./sql";
 import { admit, breakers, settle, type CallIdentity } from "./breaker";
-import {
-  OWNER_TICKET,
-  verifyLiveTicket,
-} from "./site-data/live-ticket";
+import { OWNER_TICKET, verifyLiveTicket } from "./site-data/live-ticket";
 import type { Outcome, Served } from "./types";
 
 // The public data API, sdk.naru.pub/api/data/v1/<site>/..., answered by

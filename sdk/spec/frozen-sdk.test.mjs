@@ -23,8 +23,6 @@ const FROZEN = {
 
 for (const [file, sha256] of Object.entries(FROZEN))
   test(`frozen SDK file ${file} is unchanged`, async () => {
-    const bytes = await readFile(
-      new URL(`../files/${file}`, import.meta.url),
-    );
+    const bytes = await readFile(new URL(`../files/${file}`, import.meta.url));
     assert.equal(createHash("sha256").update(bytes).digest("hex"), sha256);
   });

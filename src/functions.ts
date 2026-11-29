@@ -1,10 +1,6 @@
 import { RpcTarget } from "cloudflare:workers";
 import type { ModuleSources } from "./modules";
-import {
-  DataError,
-  ERROR_CODES,
-  type ErrorCode,
-} from "./site-data/validation";
+import { DataError, ERROR_CODES, type ErrorCode } from "./site-data/validation";
 
 // Site code: the owner's queries, mutations and routes (_naru/queries/,
 // _naru/mutations/, _naru/routes/), each release in a V8 isolate of its own
