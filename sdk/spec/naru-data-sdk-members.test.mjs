@@ -519,7 +519,10 @@ test("a member's live queries reconnect with fresh tickets and stop when access 
     }
   }
   const saved = globalThis.WebSocket;
+  const random = Math.random;
   globalThis.WebSocket = FakeSocket;
+  // A reconnection's pause at its shortest, half a second.
+  Math.random = () => 0;
   try {
     await browser(async ({ calls, respond, local }) => {
       saveMember(local);
@@ -566,6 +569,7 @@ test("a member's live queries reconnect with fresh tickets and stop when access 
     });
   } finally {
     globalThis.WebSocket = saved;
+    Math.random = random;
   }
 });
 
@@ -630,7 +634,10 @@ test("live queries share one connection, are asked again on reconnect, and close
     }
   }
   const saved = globalThis.WebSocket;
+  const random = Math.random;
   globalThis.WebSocket = FakeSocket;
+  // A reconnection's pause at its shortest, half a second.
+  Math.random = () => 0;
   try {
     await browser(async () => {
       const naru = createNaru();
@@ -685,5 +692,67 @@ test("live queries share one connection, are asked again on reconnect, and close
     });
   } finally {
     globalThis.WebSocket = saved;
+    Math.random = random;
+  }
+});
+
+test("live reconnections are spread over seconds, back off on 1013, and start over once steady", async () => {
+  const sockets = [];
+  class FakeSocket {
+    constructor(url) {
+      this.url = new URL(url);
+      sockets.push(this);
+      queueMicrotask(() => this.onopen?.());
+    }
+    send() {}
+    close() {}
+  }
+  const saved = {
+    WebSocket: globalThis.WebSocket,
+    setTimeout: globalThis.setTimeout,
+    random: Math.random,
+    now: Date.now,
+  };
+  // Each reconnection's pause, taken at its longest and run at once.
+  const pauses = [];
+  let now = 1_000_000;
+  globalThis.WebSocket = FakeSocket;
+  Math.random = () => 1;
+  Date.now = () => now;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms >= 500) {
+      pauses.push(ms);
+      ms = 0;
+    }
+    return saved.setTimeout(fn, ms, ...args);
+  };
+  const settle = () => new Promise((done) => saved.setTimeout(done, 5));
+  try {
+    await browser(async () => {
+      const live = createNaru().subscribe("board:recent", null, () => {});
+      await settle();
+      // A restart drops every page at once: each comes back within five
+      // seconds, not all within one.
+      sockets.at(-1).onclose({ code: 1006 });
+      await settle();
+      // Shed as soon as it opened: try again later, and not soon.
+      sockets.at(-1).onclose({ code: 1013 });
+      await settle();
+      // Dropped again before it was steady: the pauses keep growing.
+      sockets.at(-1).onclose({ code: 1006 });
+      await settle();
+      // Up for half a minute: the next drop starts over.
+      now += 30_000;
+      sockets.at(-1).onclose({ code: 1006 });
+      await settle();
+      assert.deepEqual(pauses, [5000, 8000, 16_000, 5000]);
+      assert.equal(sockets.length, 5);
+      live.close();
+    });
+  } finally {
+    globalThis.WebSocket = saved.WebSocket;
+    globalThis.setTimeout = saved.setTimeout;
+    Math.random = saved.random;
+    Date.now = saved.now;
   }
 });

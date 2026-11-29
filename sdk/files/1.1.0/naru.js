@@ -609,6 +609,11 @@ function guarded(fn, ...args) {
   }
 }
 
+/** How long a live connection stays up before its pauses start over. */
+const STEADY_MS = 30_000;
+/** The widest a reconnection's first pause is spread, from half a second. */
+const FIRST_SPREAD_MS = 5000;
+
 function live(root, hooks, ticket) {
   let socket;
   let closed = false;
@@ -620,10 +625,22 @@ function live(root, hooks, ticket) {
     clearTimeout(timer);
     clearInterval(keepalive);
   };
-  const retry = () => {
+  // Since when the connection has been open: the pauses start over only
+  // once one stays up a while (STEADY_MS), so a server that sheds
+  // connections as they open is not asked again at once, over and over.
+  let upSince = 0;
+  const retry = (code) => {
     if (closed) return;
+    if (upSince && Date.now() - upSince >= STEADY_MS) attempt = 0;
+    upSince = 0;
+    // "Try again later": the site is shedding load, so not soon.
+    if (code === 1013) attempt = Math.max(attempt, 3);
     const pause = Math.min(30_000, 1000 * 2 ** attempt++);
-    timer = setTimeout(open, pause / 2 + (Math.random() * pause) / 2);
+    // Spread over seconds even the first time: every page of a site loses
+    // its connection at once when the server restarts, and coming back in
+    // the same second they would ask it everything at once.
+    const spread = Math.max(pause, FIRST_SPREAD_MS);
+    timer = setTimeout(open, 500 + Math.random() * (spread - 500));
   };
   async function open() {
     if (closed) return;
@@ -642,7 +659,7 @@ function live(root, hooks, ticket) {
     const current = new WebSocket(url);
     socket = current;
     current.onopen = () => {
-      attempt = 0;
+      upSince = Date.now();
       // Answered by the server without waking the site's object.
       keepalive = setInterval(() => current.send("ping"), 50_000);
       hooks.open((message) => current.send(JSON.stringify(message)));
@@ -663,7 +680,7 @@ function live(root, hooks, ticket) {
       if (socket === current) socket = undefined;
       if (closed) return;
       if (event.code === 4003) stop();
-      else retry();
+      else retry(event.code);
     };
   }
   void open();

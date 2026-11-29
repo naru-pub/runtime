@@ -13,8 +13,11 @@ const FROZEN = {
     "05abcdc23b8afe915ffae6262f46b0478c470a1a0cc29947fad1dc6f9c9e47bf",
   "1.0.0/naru.d.ts":
     "834f017bbc2fed42e002fcdf2d8dce4b29298cdd62c9c79e7912d2ac2c396b08",
+  // 2026-11-29: a live connection's reconnections are spread over seconds
+  // and back off on 1013, so a server restart's dropped pages do not all
+  // come back at once; nothing a site calls changed.
   "1.1.0/naru.js":
-    "ef9ed0b6745e67200d9385c4d6a1f8a4c9135c40263a75ae2d6c64f6cda7ff6d",
+    "bade7e60ce40f94ed63940ba365fbdf5a4e37755df3f4f0b78e0de5fc8538fd0",
   "1.1.0/naru.d.ts":
     "f0b5b53a9de75ba05f4fcb4ffb2758cae0df3312c60b18634e998e3c24410cc6",
   "1.1.0/functions.d.ts":
