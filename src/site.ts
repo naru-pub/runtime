@@ -70,6 +70,7 @@ import {
   reserved,
   sqlFailure,
   statementBudget,
+  createdTable,
   statements,
   tooLong,
   type Tables,
@@ -171,6 +172,12 @@ const OWNER_QUERIES_PER_MINUTE = 30;
 const SNAP = "_naru_snap_";
 const STAGE = "_naru_stage_";
 /**
+ * The present's tables, renamed aside while a restore fills the new ones
+ * (`swapIn`), and the restore's record of what it moved.
+ */
+const OLD = "_naru_old_";
+const SWAP = "_naru_swap";
+/**
  * A snapshot copies a table SNAPSHOT_SLICE_ROWS rows at a time, in slices of
  * about SNAPSHOT_SLICE_MS, yielding the thread between slices (openDump). It
  * gives up past SNAPSHOT_DEADLINE_MS, well before blockConcurrencyWhile's 30
@@ -179,6 +186,12 @@ const STAGE = "_naru_stage_";
 const SNAPSHOT_SLICE_ROWS = 1000;
 const SNAPSHOT_SLICE_MS = 10;
 const SNAPSHOT_DEADLINE_MS = 20_000;
+/**
+ * How long a site may stay frozen before what freezes it gives up, below
+ * the 30 seconds after which blockConcurrencyWhile resets the object: a
+ * restore point's restore freezes it for a snapshot and a swap together.
+ */
+const FROZEN_DEADLINE_MS = 25_000;
 /** A snapshot table, what it copies, and the key it copies in order of. */
 interface SnapshotTable {
   table: string;
@@ -194,6 +207,25 @@ const DUMP_YIELD_CHARS = 256 * 1024;
 /** Rows, or characters of their lines, a restore stages per transaction. */
 const STAGE_BATCH_ROWS = 1000;
 const STAGE_BATCH_CHARS = 1024 * 1024;
+/** What fills one of a restore's new tables (`swapIn`). */
+type SwapFill = {
+  stage: string;
+  /** The INSERT … SELECT from the staging table, a WHERE to follow. */
+  insert: string;
+  /** For documents, the staging column of `size_bytes`, for `usage`. */
+  sizes: string | null;
+};
+type SwapPlan = {
+  /** The present's tables, and the names they were renamed aside to. */
+  old: { name: string; old: string }[];
+  /** The dump's views, made at the switch. */
+  views: string[];
+  fills: SwapFill[];
+  rows: number;
+  /** The restored documents' count and bytes, added up as they are filled. */
+  documents: number;
+  bytes: number;
+};
 /** A restore's rows, staged: each dump table's staging table and its rows' keys. */
 type Staged = {
   schema: string[];
@@ -587,6 +619,7 @@ export class SiteData extends DurableObject<SiteDataEnv> {
   constructor(ctx: DurableObjectState, env: SiteDataEnv) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.abandonSwap();
     this.createTables();
     this.loadLive();
     this.resumeNotifications();
@@ -2748,14 +2781,20 @@ export class SiteData extends DurableObject<SiteDataEnv> {
    * Tests only: the snapshot and staging tables that are left, how long the
    * last dump's snapshot froze the site and its longest slice took.
    * `failUpload` first writes a dump to a bucket that refuses its parts, as
-   * R2 failing midway would; `snapshotDeadlineMs` sets how long the next
-   * snapshots may take.
+   * R2 failing midway would; `snapshotDeadlineMs` and `swapDeadlineMs` set
+   * how long the next snapshots and restores may take.
    */
   async internalTables(
-    input: { failUpload?: boolean; snapshotDeadlineMs?: number } = {},
+    input: {
+      failUpload?: boolean;
+      snapshotDeadlineMs?: number;
+      swapDeadlineMs?: number;
+    } = {},
   ) {
     if (typeof input?.snapshotDeadlineMs === "number")
       this.snapshotDeadlineMs = input.snapshotDeadlineMs;
+    if (typeof input?.swapDeadlineMs === "number")
+      this.swapDeadlineMs = input.swapDeadlineMs;
     let failed: string | null = null;
     if (input?.failUpload) {
       const refuse = async () => {
@@ -2778,10 +2817,15 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     }
     return this.run(() => ({
       tables: this.rows(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND (substr(name, 1, 11) = '_naru_snap_' OR substr(name, 1, 12) = '_naru_stage_') ORDER BY name",
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND (substr(name, 1, 11) = '_naru_snap_' OR substr(name, 1, 12) = '_naru_stage_' OR substr(name, 1, 10) = '_naru_old_' OR name = '_naru_swap') ORDER BY name",
       ).map((row) => String(row.name)),
       snapshotMs: this.lastSnapshotMs,
       longestSliceMs: this.longestSliceMs,
+      indexes: this.rows(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name",
+      ).map((row) => String(row.name)),
+      swapLongestSliceMs: this.longestSwapSliceMs,
+      switchMs: this.lastSwitchMs,
       failed,
       temporaryBytes: this.snapshotBytes + this.stagedBytes,
     }));
@@ -3184,7 +3228,7 @@ export class SiteData extends DurableObject<SiteDataEnv> {
             this.dropInternal(STAGE);
             throw error;
           }
-          const { rows } = this.swapIn(staged, { keepPresent: true });
+          const { rows } = await this.swapIn(staged, { keepPresent: true });
           this.budget = undefined;
           this.stats = undefined;
           // Every live query may now answer differently.
@@ -3322,9 +3366,10 @@ export class SiteData extends DurableObject<SiteDataEnv> {
   // the site frozen and the thread yielded between slices, and is then
   // written from those a page at a time; a
   // restore reads rows into `_naru_stage_<n>` in short transactions, and
-  // swaps them in at the end in one. Both are `_naru…` names, which site SQL
-  // cannot use and dumps and listings leave out. One runs at a time in an
-  // object (`exclusive`), so each may drop what a crash left behind.
+  // swaps them in at the end, frozen and a slice at a time (`swapIn`). These
+  // are `_naru…` names, which site SQL cannot use and dumps and listings
+  // leave out. One runs at a time in an object (`exclusive`), so each may
+  // drop what a crash left behind.
 
   private bulk: Promise<void> = Promise.resolve();
   /** Waits for the dump or restore before to end; the answer ends this one. */
@@ -3385,6 +3430,7 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     if (this.freezing) return work();
     const done = await this.ctx.blockConcurrencyWhile(async () => {
       this.freezing = true;
+      this.frozenSince = Date.now();
       try {
         return { value: await work() };
       } catch (error) {
@@ -3397,6 +3443,8 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     return done.value;
   }
   private freezing = false;
+  /** When the site was last frozen (ms). */
+  private frozenSince = 0;
 
   /**
    * The snapshot: every table a dump carries, copied with the schema to
@@ -3414,7 +3462,10 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     this.longestSliceMs = 0;
     const snapshot = await this.frozen(async () => {
       const plan = this.ctx.storage.transactionSync(() => this.snapshotPlan());
-      const deadline = started + this.snapshotDeadlineMs;
+      const deadline = Math.min(
+        started + this.snapshotDeadlineMs,
+        this.frozenSince + FROZEN_DEADLINE_MS,
+      );
       try {
         for (const table of plan.tables) {
           let after: SqlValue[] | null = null;
@@ -3617,6 +3668,11 @@ export class SiteData extends DurableObject<SiteDataEnv> {
   private longestSliceMs = 0;
   /** How long a snapshot may take before it gives up (tests set it lower). */
   private snapshotDeadlineMs = SNAPSHOT_DEADLINE_MS;
+  /** How long a restore's fill may take before it gives up (tests). */
+  private swapDeadlineMs = SNAPSHOT_DEADLINE_MS;
+  /** The last restore's longest slice, and its switch, in ms (tests). */
+  private longestSwapSliceMs = 0;
+  private lastSwitchMs = 0;
   /**
    * About how much of the database the open dump's snapshot and the
    * restore's staging tables take, which the site's quota leaves out.
@@ -3776,123 +3832,375 @@ export class SiteData extends DurableObject<SiteDataEnv> {
   }
 
   /**
-   * Swaps staged rows in, in one transaction: Naru's tables emptied, the
-   * site's objects dropped and the dump's schema created again (checked as a
-   * migration's is), every table filled from its staging table, unique and
-   * field indexes made again, and the staging tables dropped. `keepPresent`
-   * (restoreFrom) keeps what belongs to the present: PRESENT_META and rate
-   * limits. `empty` (restore) refuses a site that is no longer empty.
+   * Swaps staged rows in, with the site frozen. A restore is all or nothing,
+   * and no step of it holds the shard's thread for long:
+   *
+   * 1. `prepareSwap`, one transaction: the present tables replaced are
+   *    renamed aside, to `_naru_old_<n>` (which rewrites only the schema,
+   *    and the REFERENCES naming them), and their views and indexes dropped,
+   *    since index names can't be renamed and the new ones take them. Then
+   *    the dump's schema, checked as a migration's is, and new tables of
+   *    Naru's are created as they were, with their indexes while empty.
+   *    `_naru_swap` records all of it.
+   * 2. Each new table is filled from its staging table in slices of about
+   *    SNAPSHOT_SLICE_MS, each its own transaction, yielding the thread
+   *    between them, as a snapshot is copied. Each slice keeps its table's
+   *    indexes up to date, and checks its foreign keys against the new
+   *    tables, which are the ones REFERENCES now names.
+   * 3. `switchIn`, one transaction: the old tables dropped, the dump's views
+   *    made, and what belongs to the present put back.
+   *
+   * Refused or failed before the switch, `abandonSwap` drops the new tables
+   * and puts the present back from the record, renamed as it was (SQLite
+   * quotes the names it writes back) with its indexes and views made again;
+   * a crash in between is undone the same way when the object starts again.
+   * `keepPresent` (restoreFrom) keeps what belongs to the present:
+   * PRESENT_META and rate limits. `empty` (restore) refuses a site that is
+   * no longer empty.
    */
-  private swapIn(
+  private async swapIn(
     staged: Staged,
     options: { keepPresent: boolean; empty?: boolean },
-  ): { rows: number } {
-    try {
-      return this.ctx.storage.transactionSync(() => {
-        if (options.empty) this.refuseUnlessEmpty();
-        let present: Row[] = [];
-        if (options.keepPresent) {
-          // What memory holds of the month goes to meta first, to be kept.
-          if (this.budget) {
-            this.setMeta("budget_month", this.budget.month);
-            this.setMeta("budget_used", String(this.budget.used));
-          }
-          if (this.stats)
-            this.setMeta(
-              `stats:${this.stats.month}`,
-              JSON.stringify(this.stats.counts),
-            );
-          present = this.rows("SELECT * FROM meta").filter((row) =>
-            PRESENT_META.test(String(row.key)),
-          );
-        }
-        for (const object of this.siteObjects().reverse())
-          this.sql.exec(
-            `DROP ${object.type.toUpperCase()} IF EXISTS ${quoteName(object.name)}`,
-          );
-        this.sql.exec("DELETE FROM _naru_migrations");
-        for (const sql of staged.schema) {
-          for (const statement of statements(sql))
-            classify(statement.tokens, ["schema"]);
-          this.sql.exec(sql);
-        }
-        const objects = new Map(
-          this.siteObjects()
-            .filter((object) => object.type === "table")
-            .map((object) => [object.name, object.virtual]),
+  ): Promise<{ rows: number }> {
+    return this.frozen(async () => {
+      const started = Date.now();
+      const deadline = Math.min(
+        started + this.swapDeadlineMs,
+        this.frozenSince + FROZEN_DEADLINE_MS,
+      );
+      this.longestSwapSliceMs = 0;
+      try {
+        this.abandonSwap();
+        const plan = this.ctx.storage.transactionSync(() =>
+          this.prepareSwap(staged, options),
         );
-        let rows = 0;
-        // Column names come from this object's own schema, never the dump.
-        const copy = (table: string, target: string, virtual: boolean) => {
-          const stage = staged.tables.get(table);
-          if (!stage) return;
-          const columns = [
-            ...(virtual ? ["rowid"] : []),
-            ...this.rows("SELECT name FROM pragma_table_info(?)", target).map(
-              (column) => String(column.name),
-            ),
-          ];
-          const present = columns.filter((column) =>
-            stage.keys.includes(column),
-          );
-          if (!present.length)
-            throw new DataError(
-              400,
-              `The dump's rows of ${table} have none of its columns.`,
+        for (const fill of plan.fills) {
+          let after = 0;
+          for (;;) {
+            const sliceStarted = performance.now();
+            const next = this.ctx.storage.transactionSync(() =>
+              this.fillSlice(plan, fill, after, sliceStarted),
             );
-          this.sql.exec(
-            `INSERT INTO ${quoteName(target)} (${present.map(quoteName).join(", ")}) SELECT ${present.map((column) => `c${stage.keys.indexOf(column)}`).join(", ")} FROM ${stage.stage} ORDER BY rowid`,
-          );
-          rows += stage.rows;
-        };
-        for (const table of staged.tables.keys()) {
-          if (!table.startsWith(SITE_TABLE_PREFIX)) continue;
-          const name = table.slice(SITE_TABLE_PREFIX.length);
-          if (!objects.has(name))
-            throw new DataError(
-              400,
-              `The dump's table ${table} is not the site's.`,
+            this.longestSwapSliceMs = Math.max(
+              this.longestSwapSliceMs,
+              performance.now() - sliceStarted,
             );
-          copy(table, name, objects.get(name)!);
+            if (next === null) break;
+            after = next;
+            if (Date.now() > deadline)
+              throw new DataError(
+                503,
+                "The site's database took too long to restore. Try again later.",
+              );
+            // The shard's other sites run here.
+            await scheduler.wait(0);
+          }
         }
-        copy("_naru_migrations", "_naru_migrations", false);
-        for (const table of DUMP_TABLES) {
-          if (options.keepPresent && table === "rate_limits") continue;
-          this.sql.exec(`DELETE FROM ${table}`);
-          copy(table, table, false);
-        }
-        if (options.keepPresent) {
-          for (const row of this.rows("SELECT key FROM meta"))
-            if (PRESENT_META.test(String(row.key)))
-              this.sql.exec("DELETE FROM meta WHERE key = ?", row.key);
-          for (const row of present)
-            this.sql.exec(
-              "INSERT INTO meta (key, value) VALUES (?, ?)",
-              row.key,
-              row.value,
-            );
-        }
-        for (const row of this.rows(
-          "SELECT key, value FROM meta WHERE key LIKE 'unique:%'",
-        ))
-          for (const field of JSON.parse(String(row.value)) as string[])
-            this.sql.exec(
-              this.uniqueIndex(String(row.key).slice(7), field).create,
-            );
-        for (const row of this.rows(
-          "SELECT key, value FROM meta WHERE key LIKE 'indexes:%'",
-        ))
-          for (const field of JSON.parse(String(row.value)) as string[])
-            this.sql.exec(fieldIndex(String(row.key).slice(8), field).create);
-        for (const stage of staged.tables.values())
-          this.sql.exec(`DROP TABLE ${stage.stage}`);
-        this.budget = undefined;
-        return { rows };
-      });
-    } finally {
-      // Refused, the transaction kept them: they go either way.
-      this.dropInternal(STAGE);
+        const switchStarted = performance.now();
+        this.ctx.storage.transactionSync(() => this.switchIn(plan, options));
+        this.lastSwitchMs = performance.now() - switchStarted;
+        return { rows: plan.rows };
+      } catch (error) {
+        this.abandonSwap();
+        throw error;
+      } finally {
+        this.dropInternal(STAGE);
+      }
+    });
+  }
+
+  /** Step 1 of `swapIn`: the present aside, the new tables, and their fills. */
+  private prepareSwap(
+    staged: Staged,
+    options: { keepPresent: boolean; empty?: boolean },
+  ): SwapPlan {
+    if (options.empty) this.refuseUnlessEmpty();
+    // The dump's schema, checked: its tables, its indexes, and its views,
+    // which are made at the switch.
+    const created: { name: string; sql: string; virtual: boolean }[] = [];
+    const indexes: string[] = [];
+    const views: string[] = [];
+    for (const entry of staged.schema)
+      for (const statement of statements(entry)) {
+        classify(statement.tokens, ["schema"]);
+        const table = createdTable(statement.tokens);
+        if (table) created.push({ ...table, sql: statement.text });
+        else if (/^\s*CREATE\s+(UNIQUE\s+)?INDEX\b/i.test(statement.text))
+          indexes.push(statement.text);
+        else views.push(statement.text);
+      }
+    const naru = [
+      "_naru_migrations",
+      ...DUMP_TABLES.filter(
+        (table) => !(options.keepPresent && table === "rate_limits"),
+      ),
+    ];
+    const record = (kind: string, name: string, value: unknown = null) =>
+      this.sql.exec(
+        `INSERT INTO ${SWAP} (kind, name, value) VALUES (?, ?, ?)`,
+        kind,
+        name,
+        value as SqlValue,
+      );
+    this.sql.exec(`CREATE TABLE ${SWAP} (kind TEXT, name TEXT, value TEXT)`);
+
+    // The present aside. Its views first, which name its tables; then the
+    // indexes of every table renamed.
+    const present = this.siteObjects();
+    const tables = [
+      ...naru,
+      ...present
+        .filter((object) => object.type === "table")
+        .map((object) => object.name),
+    ].map((name) => ({ name }));
+    // Naru's tables as they are, to be made again as they were.
+    const naruSql = new Map(
+      naru.map((name) => [
+        name,
+        String(
+          this.rows(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+            name,
+          )[0].sql,
+        ),
+      ]),
+    );
+    for (const view of present.filter((object) => object.type === "view")) {
+      record("view", view.name, view.sql);
+      this.sql.exec(`DROP VIEW ${quoteName(view.name)}`);
     }
+    const aside = new Set(tables.map((table) => table.name.toLowerCase()));
+    const dropped = this.rows(
+      "SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL",
+    ).filter((row) => aside.has(String(row.tbl_name).toLowerCase()));
+    for (const row of dropped) {
+      record("index", String(row.name), row.sql);
+      this.sql.exec(`DROP INDEX ${quoteName(String(row.name))}`);
+    }
+    tables.forEach((table, n) => {
+      const old = `${OLD}${n}`;
+      record("old", table.name, old);
+      this.sql.exec(`ALTER TABLE ${quoteName(table.name)} RENAME TO ${old}`);
+    });
+
+    // Naru's tables as they were, and the site's as the dump has them.
+    const fresh = new Map<string, boolean>();
+    for (const name of naru) {
+      this.sql.exec(naruSql.get(name)!);
+      record("new", name);
+      fresh.set(name, false);
+    }
+    for (const table of created) {
+      if (fresh.has(table.name.toLowerCase()))
+        throw new DataError(
+          400,
+          `The dump's schema creates ${table.name} twice.`,
+        );
+      this.sql.exec(table.sql);
+      record("new", table.name);
+      fresh.set(table.name.toLowerCase(), table.virtual);
+    }
+    // Their indexes: Naru's own but for collections' fields, whose indexes
+    // the restored meta says, and the dump's.
+    for (const row of dropped) {
+      const name = String(row.name);
+      if (
+        naru.includes(String(row.tbl_name)) &&
+        !name.startsWith("documents_unique_") &&
+        !name.startsWith("documents_index_")
+      )
+        this.sql.exec(String(row.sql));
+    }
+    const meta = staged.tables.get("meta");
+    const key = meta?.keys.indexOf("key") ?? -1;
+    const value = meta?.keys.indexOf("value") ?? -1;
+    if (meta && key >= 0 && value >= 0)
+      for (const row of this.rows(
+        `SELECT c${key} AS key, c${value} AS value FROM ${meta.stage} WHERE c${key} LIKE 'unique:%' OR c${key} LIKE 'indexes:%'`,
+      )) {
+        const [kind, collection] = String(row.key).split(/:(.*)/s);
+        for (const field of JSON.parse(String(row.value)) as string[])
+          this.sql.exec(
+            kind === "unique"
+              ? this.uniqueIndex(collection, field).create
+              : fieldIndex(collection, field).create,
+          );
+      }
+    for (const sql of indexes) this.sql.exec(sql);
+
+    // What fills each new table: the site's in the dump's order, then
+    // Naru's. Column names come from the new table, never the dump.
+    const fills: SwapFill[] = [];
+    let rows = 0;
+    const fill = (table: string, name: string) => {
+      const stage = staged.tables.get(table);
+      if (!stage) return;
+      const columns = [
+        ...(fresh.get(name.toLowerCase()) ? ["rowid"] : []),
+        ...this.rows("SELECT name FROM pragma_table_info(?)", name).map(
+          (column) => String(column.name),
+        ),
+      ].filter((column) => stage.keys.includes(column));
+      if (!columns.length)
+        throw new DataError(
+          400,
+          `The dump's rows of ${table} have none of its columns.`,
+        );
+      const size =
+        table === "documents" ? stage.keys.indexOf("size_bytes") : -1;
+      fills.push({
+        stage: stage.stage,
+        insert: `INSERT INTO ${quoteName(name)} (${columns.map(quoteName).join(", ")}) SELECT ${columns.map((column) => `c${stage.keys.indexOf(column)}`).join(", ")} FROM ${stage.stage}`,
+        sizes: size >= 0 ? `c${size}` : null,
+      });
+      rows += stage.rows;
+    };
+    for (const table of staged.tables.keys()) {
+      if (!table.startsWith(SITE_TABLE_PREFIX)) continue;
+      const name = table.slice(SITE_TABLE_PREFIX.length);
+      const target = created.find(
+        (object) => object.name.toLowerCase() === name.toLowerCase(),
+      );
+      if (!target)
+        throw new DataError(
+          400,
+          `The dump's table ${table} is not the site's.`,
+        );
+      fill(table, target.name);
+    }
+    for (const table of naru) fill(table, table);
+    return {
+      old: tables.map((table, n) => ({ name: table.name, old: `${OLD}${n}` })),
+      views,
+      fills,
+      rows,
+      documents: 0,
+      bytes: 0,
+    };
+  }
+
+  /**
+   * Step 2 of `swapIn`: copies `fill`'s staged rows after rowid `after` into
+   * its new table, SNAPSHOT_SLICE_ROWS at a time, until the slice has run
+   * SNAPSHOT_SLICE_MS since `started`. Returns the last rowid copied, or null
+   * when the table is done. Documents' count and bytes are added up as they
+   * go, for `usage`: the new table has no triggers yet to keep it.
+   */
+  private fillSlice(
+    plan: SwapPlan,
+    fill: SwapFill,
+    after: number,
+    started: number,
+  ): number | null {
+    for (;;) {
+      const [bound] = this.rows(
+        `SELECT rowid AS r FROM ${fill.stage} WHERE rowid > ? ORDER BY rowid LIMIT 1 OFFSET ${SNAPSHOT_SLICE_ROWS - 1}`,
+        after,
+      );
+      const range = `WHERE rowid > ?${bound ? " AND rowid <= ?" : ""}`;
+      const values = bound ? [after, bound.r] : [after];
+      this.sql.exec(`${fill.insert} ${range} ORDER BY rowid`, ...values);
+      if (fill.sizes) {
+        const [sum] = this.rows(
+          `SELECT count(*) AS n, coalesce(sum(${fill.sizes}), 0) AS bytes FROM ${fill.stage} ${range}`,
+          ...values,
+        );
+        plan.documents += Number(sum.n);
+        plan.bytes += Number(sum.bytes);
+      }
+      if (!bound) return null;
+      after = Number(bound.r);
+      if (performance.now() - started >= SNAPSHOT_SLICE_MS) return after;
+    }
+  }
+
+  /** Step 3 of `swapIn`: the old tables gone, the new ones the site's. */
+  private switchIn(plan: SwapPlan, options: { keepPresent: boolean }) {
+    let present: Row[] = [];
+    if (options.keepPresent) {
+      const meta = plan.old.find((table) => table.name === "meta")!.old;
+      present = this.rows(`SELECT key, value FROM ${meta}`).filter((row) =>
+        PRESENT_META.test(String(row.key)),
+      );
+      // What memory holds of the month is newer than what meta has.
+      const memory = new Map<string, string>();
+      if (this.budget) {
+        memory.set("budget_month", this.budget.month);
+        memory.set("budget_used", String(this.budget.used));
+      }
+      if (this.stats)
+        memory.set(
+          `stats:${this.stats.month}`,
+          JSON.stringify(this.stats.counts),
+        );
+      present = [
+        ...present.filter((row) => !memory.has(String(row.key))),
+        ...[...memory].map(([key, value]) => ({ key, value })),
+      ];
+    }
+    // Children before the tables they reference, as they were created.
+    for (const { old } of [...plan.old].reverse())
+      this.sql.exec(`DROP TABLE ${old}`);
+    for (const sql of plan.views) this.sql.exec(sql);
+    // documents' triggers went with the table it replaced.
+    this.sql.exec(USAGE_SCHEMA);
+    this.sql.exec(
+      "INSERT OR REPLACE INTO usage (id, documents, bytes) VALUES (1, ?, ?)",
+      plan.documents,
+      plan.bytes,
+    );
+    if (options.keepPresent) {
+      for (const row of this.rows("SELECT key FROM meta"))
+        if (PRESENT_META.test(String(row.key)))
+          this.sql.exec("DELETE FROM meta WHERE key = ?", row.key);
+      for (const row of present)
+        this.sql.exec(
+          "INSERT INTO meta (key, value) VALUES (?, ?)",
+          row.key,
+          row.value,
+        );
+    }
+    this.sql.exec(`DROP TABLE ${SWAP}`);
+    this.budget = undefined;
+  }
+
+  /**
+   * Undoes a restore that ended before its switch (`swapIn`), from its
+   * record: its new tables dropped, the present's renamed back, and their
+   * indexes and views made again. As the object starts, it undoes one a
+   * crash cut short.
+   */
+  private abandonSwap() {
+    if (
+      !this.rows(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        SWAP,
+      ).length
+    )
+      return;
+    const exists = (type: string, name: SqlValue) =>
+      this.rows(
+        "SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?",
+        type,
+        name,
+      ).length > 0;
+    this.ctx.storage.transactionSync(() => {
+      const steps = this.rows(
+        `SELECT kind, name, value FROM ${SWAP} ORDER BY rowid`,
+      );
+      const of = (kind: string) => steps.filter((step) => step.kind === kind);
+      for (const step of of("new").reverse())
+        this.sql.exec(`DROP TABLE IF EXISTS ${quoteName(String(step.name))}`);
+      for (const step of of("old"))
+        if (exists("table", step.value))
+          this.sql.exec(
+            `ALTER TABLE ${step.value} RENAME TO ${quoteName(String(step.name))}`,
+          );
+      for (const step of [...of("index"), ...of("view")])
+        if (!exists(String(step.kind), step.name))
+          this.sql.exec(String(step.value));
+      this.sql.exec(`DROP TABLE ${SWAP}`);
+    });
   }
 
   /** Erases the site, for account deletion. */

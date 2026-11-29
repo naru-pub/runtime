@@ -55,7 +55,7 @@ export function reserved(name: string) {
   );
 }
 
-type Token =
+export type Token =
   | { kind: "word"; text: string; upper: string }
   | { kind: "name"; text: string } // a quoted identifier
   | { kind: "string"; text: string }
@@ -494,4 +494,21 @@ export function sqlFailure(error: unknown, budgetMs?: number) {
     );
   }
   return new DataError(400, `SQL failed: ${message}`, "INVALID_REQUEST");
+}
+
+/** The table a CREATE [VIRTUAL] TABLE statement makes, or null for another. */
+export function createdTable(tokens: Token[]) {
+  if (!is(tokens[0], "CREATE")) return null;
+  let at = 1;
+  const virtual = is(tokens[at], "VIRTUAL");
+  if (virtual) at++;
+  if (!is(tokens[at++], "TABLE")) return null;
+  if (
+    is(tokens[at], "IF") &&
+    is(tokens[at + 1], "NOT") &&
+    is(tokens[at + 2], "EXISTS")
+  )
+    at += 3;
+  const name = nameOf(tokens[at]);
+  return name === undefined ? null : { name, virtual };
 }

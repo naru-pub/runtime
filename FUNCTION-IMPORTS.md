@@ -132,9 +132,9 @@ the object's `restoreFrom({ name })`; index.ts sets `site` from the URL, so an
 object only reads its own site's prefix. Under `blockConcurrencyWhile`, the
 object reads the restore point into staging tables, so one that is not a
 whole dump is refused before anything is kept or changed; dumps the present
-to `before-restore-<ms>.ndjson.gz`; then in one transaction empties and refills
-DUMP_TABLES and the site's tables and migrations from the staging
-tables, and re-runs every live query. What describes the
+to `before-restore-<ms>.ndjson.gz`; then replaces DUMP_TABLES and the
+site's tables and migrations with tables filled from the staging tables
+(`swapIn`, below), and re-runs every live query. What describes the
 present stays: the meta keys of the owner, paid status and limits, the
 month's budget and counts (flushed from memory first), and the active release (`functions_revision` and
 `functions_generation`, which `site_function_releases` names; a release's
@@ -183,19 +183,39 @@ value per line:
 A BLOB is `{ "$base64": … }`; a full-text table's rows carry `rowid`, and its
 own storage tables are left out. A dump without its end line, or with the
 wrong count there, is refused. The object writes one (`openDump`, `dump.ts`)
-by copying every table it carries into `_naru_snap_<n>` in one synchronous
-transaction, the snapshot, which held the object about 30 ms for a 28 MiB
-site under local workerd in tests; it then reads them a keyset page at a time, with
+by copying every table it carries into `_naru_snap_<n>`, the snapshot, with
+the site frozen (`blockConcurrencyWhile`: none of its requests run) and the
+copy in slices of about 10 ms, each its own transaction, yielding the thread
+between them, so the shard's other sites wait a slice at most (11 MiB froze
+the site under 40 ms in tests, its longest slice 11 ms). A snapshot past 20
+seconds gives up with a 503. It then reads them a keyset page at a time, with
 ordinary awaits between pages, into 5 MiB parts of an R2 multipart upload (one
 put when smaller; aborted on failure) or the `dump` response, and drops them,
 however the dump ends (a reader that leaves a dump unread for five minutes
 gives it up). Writes during the dump land after the snapshot and are not in
 it. A restore (`stage`) reads lines as they arrive into `_naru_stage_<n>`
 (columns `c0`, `c1`… for the rows' keys) a batch to a short transaction, then
-swaps them in in one transaction (`swapIn`): Naru's tables emptied, the site's
-objects dropped, the schema created again (checked as a migration's is), every
-table filled by `INSERT … SELECT` with column names from the object's own
-schema, unique and field indexes made again, and the staging tables dropped.
+swaps them in with the site frozen (`swapIn`), all or nothing, in three steps,
+none of which holds the shard's thread long:
+
+1. In one transaction, the present tables replaced (the site's and Naru's,
+   `rate_limits` aside when `restoreFrom` keeps it) are renamed aside to
+   `_naru_old_<n>`, their views and indexes dropped, since SQLite can't
+   rename an index and the new ones take the names. The dump's schema
+   (checked as a migration's is) and Naru's tables are created as they
+   were, with their indexes, unique and field indexes included, while empty.
+   `_naru_swap` records what moved.
+2. Each new table is filled by `INSERT … SELECT` from its staging table, with
+   column names from the new table, in slices as a snapshot is copied. Each
+   slice keeps the indexes and checks foreign keys, against the new tables.
+3. In one transaction, the old tables are dropped, the dump's views made, the
+   kept meta put back and the site's document count and bytes (`usage`, kept
+   by `documents`' triggers) set from what was filled. 11 MiB filled with a
+   longest slice of 12 ms in tests, and switched in 3 ms.
+
+Failed before the switch (a fill past 20 seconds is a 503), the new tables
+are dropped and the present's renamed back, its indexes and views made again
+from `_naru_swap`; the object does the same as it starts, after a crash.
 `_naru…` names are reserved from site SQL and left out of dumps and
 listings; the site's quota leaves out what snapshot and staging tables take.
 One dump or restore runs at a time per object, and each first drops what a
