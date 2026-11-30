@@ -415,9 +415,12 @@ const overtime = () =>
 const READS_PER_MINUTE = 600;
 /**
  * Live connections a minute (limitConnects): a member's, and an address's
- * (visitors behind one address, a school's or a carrier's, share it).
+ * (visitors behind one address, a school's or a carrier's, share it). A site
+ * whose every page subscribes opens one a page: 20 for a member refused a
+ * reader moving quickly through outrider's pages (2026-11-30), so members
+ * get an address's 60, still far below a page that reconnects in a loop.
  */
-const LIVE_CONNECTS = { member: 20, address: 60 };
+const LIVE_CONNECTS = { member: 60, address: 60 };
 /** Live connections one site's object holds at once. */
 const MAX_LIVE_CONNECTIONS = 1000;
 /** Wrong passwords one key accepts an hour (checkPassword). */
