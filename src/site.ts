@@ -1,4 +1,14 @@
 import { countLimitTrip } from "./limit-trips";
+import {
+  OWNER_QUERIES_PER_MINUTE,
+  MEMBER_CALLS_PER_MINUTE,
+  VISITOR_CALLS,
+  ROWS_PER_MINUTE,
+  CALL_MS_PER_MINUTE,
+  READS_PER_MINUTE,
+  LIVE_CONNECTS,
+  MAX_LIVE_CONNECTIONS,
+} from "./limits";
 import { callerKey } from "./addresses";
 import { FunctionRevisions, migrationPath } from "./function-revisions";
 import { DurableObject } from "cloudflare:workers";
@@ -175,8 +185,6 @@ import {
   type DumpBucket,
 } from "./dump";
 
-/** Statements the owner's console may run in a minute (ownerQuery). */
-const OWNER_QUERIES_PER_MINUTE = 30;
 /** A dump's snapshot tables (`openDump`) and a restore's staging tables (`stage`). */
 const SNAP = "_naru_snap_";
 const STAGE = "_naru_stage_";
@@ -373,33 +381,6 @@ const CALL_BUCKETS = {
   rows: [10, 100, 1000, 10_000, 100_000, 1_000_000, 2_000_000],
 } as const;
 type CallFigure = keyof typeof CALL_BUCKETS;
-/**
- * Mutations a member may make a minute: enough for a page that saves as it
- * goes (a file in parts, a game's moves), as many as a member's reads. What
- * keeps a site from slowing the others is its rows and call time a minute,
- * which every call counts against. 120 stopped a file sent in 64 KiB parts
- * (2026-11-30).
- */
-const MEMBER_CALLS_PER_MINUTE = 600;
-/** Mutations visitors may make a minute: per address, and for the whole site. */
-const VISITOR_CALLS = { address: 60, site: 600 };
-/**
- * Rows SQLite may read a minute for a site's members and visitors: about 5 s
- * of the one thread every site shares, so a site whose queries scan (contains
- * over 100,000 documents, totals of big boards) slows itself, not the others.
- * The owner is never refused.
- */
-const ROWS_PER_MINUTE = 5_000_000;
-/**
- * Time a minute the site's code may take for its members and visitors: each
- * call from start to answer, the site code's CPU and its ctx operations
- * alike (6 s, a tenth of the shard's one thread). Rows a minute misses code
- * that works without reading: 600 calls of 50 ms CPU each read nothing and
- * take half the thread. A call's time includes what other sites ran while
- * it waited, so the limit bites sooner on a busy shard, which is when it
- * matters. The owner is never refused.
- */
-const CALL_MS_PER_MINUTE = 6_000;
 // Counted by calendar minute (thisMinute), so it lifts at the next one.
 const busy = () =>
   rateLimited(
@@ -411,18 +392,6 @@ const overtime = () =>
     "This site's code has run as long as it may this minute. Try again next minute.",
     untilNextMinute(),
   );
-/** Reads a minute by one address or member; see limitReader. */
-const READS_PER_MINUTE = 600;
-/**
- * Live connections a minute (limitConnects): a member's, and an address's
- * (visitors behind one address, a school's or a carrier's, share it). A site
- * whose every page subscribes opens one a page: 20 for a member refused a
- * reader moving quickly through outrider's pages (2026-11-30), so members
- * get an address's 60, still far below a page that reconnects in a loop.
- */
-const LIVE_CONNECTS = { member: 60, address: 60 };
-/** Live connections one site's object holds at once. */
-const MAX_LIVE_CONNECTIONS = 1000;
 /** Wrong passwords one key accepts an hour (checkPassword). */
 const PASSWORD_FAILURES_PER_HOUR = 10;
 
@@ -598,6 +567,7 @@ export class SiteData extends DurableObject<SiteDataEnv> {
       if (hour > now - HOURS_KEPT) hours.set(hour, counts);
     return {
       rowsPerMinute: this.rowsPerMinute(),
+      callMsPerMinute: this.callMsPerMinute(),
       hours: [...hours]
         .sort(([a], [b]) => a - b)
         .map(([hour, counts]) => ({

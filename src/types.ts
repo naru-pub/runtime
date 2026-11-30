@@ -168,5 +168,12 @@ export type MonthRequests = {
  * rows any one calendar minute of it read.
  */
 export type UsageHour = { hour: number; counts: Record<string, number> };
-/** The last days' hours that had requests, oldest first, and the rows-a-minute limit they meet. */
-export type HourlyUsage = { rowsPerMinute: number; hours: UsageHour[] };
+/**
+ * The last days' hours that had requests, oldest first, and the limits a
+ * minute they meet: rows, and the site code's time.
+ */
+export type HourlyUsage = {
+  rowsPerMinute: number;
+  callMsPerMinute: number;
+  hours: UsageHour[];
+};

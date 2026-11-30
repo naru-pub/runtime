@@ -1,4 +1,6 @@
 import { DataError } from "./site-data/validation";
+import { MAX_ROWS_READ } from "./limits";
+export { MAX_ROWS_READ };
 import type { SqlValue } from "./query";
 
 // Site SQL (1.1.0): the statements site code runs against its own tables
@@ -381,13 +383,6 @@ export function bindings(values: unknown): SqlValue[] {
 /** Rows a statement may return, and their size as JSON. */
 export const MAX_ROWS = 1000;
 export const MAX_ROW_BYTES = 1024 * 1024;
-/**
- * Rows a call's statements may read in all: about 200 ms of a simple scan,
- * as MAX_OBJECT_MS is, but the same verdict for the same call every time.
- * Counted from each statement's cursor once it has finished (site.ts), so it
- * fails the call after the statement that passes it, never part way.
- */
-export const MAX_ROWS_READ = 2_000_000;
 
 /**
  * The mini's step budget, in ms, as the object's environment gives it

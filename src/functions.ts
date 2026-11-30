@@ -1,5 +1,11 @@
 import { RpcTarget } from "cloudflare:workers";
 import type { ModuleSources } from "./modules";
+import {
+  CALL_TIME_MS,
+  MAX_OBJECT_MS,
+  MAX_OPERATIONS,
+  MAX_PASSWORD_OPERATIONS,
+} from "./limits";
 import { DataError, ERROR_CODES, type ErrorCode } from "./site-data/validation";
 
 // Site code: the owner's queries, mutations and routes (_naru/queries/,
@@ -23,29 +29,10 @@ import { DataError, ERROR_CODES, type ErrorCode } from "./site-data/validation";
 //   the isolate's CPU limit does not see. MAX_OBJECT_MS bounds their total,
 //   and MAX_OPERATIONS their number, against loops of near-free ones.
 
-/** A call's time from start to answer, its ctx operations included. */
-export const CALL_TIME_MS = 2000;
-/**
- * The object's time a call's ctx operations may take in all, in ms: what
- * its statements cost, which a count of them cannot say (100 indexed lookups
- * take about 2 ms, three table scans can take 150). Checked after each
- * operation, so one statement may pass it; the runtime's step budget bounds
- * that one.
- */
-export const MAX_OBJECT_MS = 200;
-/**
- * Database operations a call may make, writes included: a guard against
- * runaway loops of near-free ones, whose RPCs MAX_OBJECT_MS does not see.
- */
-export const MAX_OPERATIONS = 1000;
+export { CALL_TIME_MS, MAX_OBJECT_MS, MAX_OPERATIONS, MAX_PASSWORD_OPERATIONS };
 /** What a call may return, as JSON: a page of rows (sql.ts's MAX_ROW_BYTES). */
 export const MAX_RESULT_BYTES = 1024 * 1024;
 export const MAX_FAILURE_DETAILS_BYTES = 4 * 1024;
-/**
- * Password hashes and checks a call may make (ctx.passwords): each is a few
- * milliseconds of the object's time.
- */
-export const MAX_PASSWORD_OPERATIONS = 3;
 
 /** What site code may do: one call per ctx method, given its arguments. */
 export type Host = (operation: string, args: unknown[]) => unknown;
