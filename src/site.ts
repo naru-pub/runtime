@@ -375,10 +375,12 @@ const CALL_BUCKETS = {
 type CallFigure = keyof typeof CALL_BUCKETS;
 /**
  * Mutations a member may make a minute: enough for a page that saves as it
- * goes (a file in parts, a game's moves). What keeps a site from slowing the
- * others is its rows a minute, which every call counts against.
+ * goes (a file in parts, a game's moves), as many as a member's reads. What
+ * keeps a site from slowing the others is its rows and call time a minute,
+ * which every call counts against. 120 stopped a file sent in 64 KiB parts
+ * (2026-11-30).
  */
-const MEMBER_CALLS_PER_MINUTE = 120;
+const MEMBER_CALLS_PER_MINUTE = 600;
 /** Mutations visitors may make a minute: per address, and for the whole site. */
 const VISITOR_CALLS = { address: 60, site: 600 };
 /**
