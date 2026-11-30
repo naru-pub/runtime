@@ -512,8 +512,10 @@ export class SiteData extends DurableObject<SiteDataEnv> {
   }
   /**
    * The hours being counted, as table `_naru_usage_hours` holds them plus
-   * what came since: by kind as `tally` counts, and `busiest_minute`, the
-   * most rows a calendar minute of the hour read (thisMinute). Written only
+   * what came since: by kind as `tally` counts, `busiest_minute`, the
+   * most rows a calendar minute of the hour read (thisMinute), and
+   * `call:busiest_minute_ms`, the most call time one took, for the
+   * operators (docs/todo/site-code-limits.md). Written only
    * with the month's stats (saveHours), so an evicted object loses the
    * hour's last few counts as it loses the month's.
    */
@@ -529,12 +531,14 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     }
     return counts!;
   }
-  /** Keeps a calendar minute's rows as its hour's busiest, if they are. */
-  private foldMinute(worked: { minute: number; rows: number }) {
-    if (!worked.rows) return;
+  /** Keeps a calendar minute's rows and call time as its hour's busiest, if they are. */
+  private foldMinute(worked: { minute: number; rows: number; ms: number }) {
+    if (!worked.rows && !worked.ms) return;
     const counts = this.hour(Math.floor((worked.minute * 60_000) / HOUR_MS));
     if (worked.rows > (counts.busiest_minute ?? 0))
       counts.busiest_minute = worked.rows;
+    if (worked.ms > (counts["call:busiest_minute_ms"] ?? 0))
+      counts["call:busiest_minute_ms"] = worked.ms;
   }
   /**
    * Writes the hours being counted, forgets those before the last, and drops
