@@ -10,6 +10,7 @@ import {
   MAX_LIVE_CONNECTIONS,
 } from "./limits";
 import { callerKey } from "./addresses";
+import { MemberGrants, type MemberGrant } from "./site-data/member-grants";
 import { FunctionRevisions, migrationPath } from "./function-revisions";
 import { DurableObject } from "cloudflare:workers";
 import { createHash, randomUUID } from "node:crypto";
@@ -1058,12 +1059,30 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     }
   }
 
-  /** Closes a member's live connections, as their access ends. */
+  /**
+   * Closes a member's live connections, as their access ends, and ends
+   * their tokens' grants (member-grants.ts).
+   */
   async disconnect(input: { member: string }) {
+    this.grants.forget({ member: name(input.member) });
     for (const socket of this.ctx.getWebSockets(`member:${name(input.member)}`))
       socket.close(4003, "Access ended.");
     return { ok: true as const, value: null };
   }
+
+  /**
+   * Ends members' grants (member-grants.ts): one token's, as its member
+   * signs out, or every one, as the site comes to ask its members for more.
+   */
+  async forgetMembers(input: { token?: string }) {
+    this.grants.forget(
+      typeof input?.token === "string" ? { token: input.token } : {},
+    );
+    return { ok: true as const, value: null };
+  }
+
+  /** Members' tokens the control plane vouched for lately (member-grants.ts). */
+  private grants = new MemberGrants();
 
   private createTables() {
     this.sql.exec(SCHEMA);
@@ -2498,10 +2517,17 @@ export class SiteData extends DurableObject<SiteDataEnv> {
      * not run (callerGone).
      */
     deadline?: number;
+    /**
+     * The control plane's word that `member`'s token is good for a while
+     * (member-grants.ts): their next calls are then answered from here.
+     */
+    grant?: Omit<MemberGrant, "member">;
   }): Promise<
     Outcome<{ result: unknown; tables?: string[]; timing?: CallTiming }>
   > {
     const arrived = performance.now();
+    if (input.grant && input.member !== null)
+      this.grants.put({ ...input.grant, member: input.member });
     const late = () =>
       input.deadline !== undefined && Date.now() >= input.deadline;
     if (late()) return this.shed(input.site, "call");
@@ -2678,12 +2704,16 @@ export class SiteData extends DurableObject<SiteDataEnv> {
   }
 
   /**
-   * A visitor's query or mutation at the edge (website.ts): answered here
-   * only while the edge may answer the site's visitors, like `serve`;
-   * otherwise the Worker sends it on to the control plane.
+   * A visitor's query or mutation at the edge (website.ts), or a member's
+   * whose token the control plane granted lately (member-grants.ts):
+   * answered here only while the edge may answer the site's visitors, like
+   * `serve`, and the member's grant holds; otherwise the Worker sends it on
+   * to the control plane.
    */
   async visit(input: {
     site: string;
+    /** A member's: their token's digest, and the page's origin. */
+    bearer?: { token: string; origin: string | null };
     file: string;
     name: string;
     args: unknown;
@@ -2709,12 +2739,16 @@ export class SiteData extends DurableObject<SiteDataEnv> {
       !this.meta("functions_revision")
     )
       return { ok: true, value: { pass: true } };
-    const outcome = await this.call({
-      ...input,
-      ownerId,
-      member: null,
-      visitor: true,
-    });
+    const { bearer, ...call } = input;
+    const member = bearer
+      ? this.grants.member(bearer.token, bearer.origin, now)
+      : null;
+    if (bearer && !member) return { ok: true, value: { pass: true } };
+    const outcome = await this.call(
+      member
+        ? { ...call, clientIp: undefined, ownerId, member }
+        : { ...call, ownerId, member: null, visitor: true },
+    );
     if (!outcome.ok) return outcome;
     return {
       ok: true,

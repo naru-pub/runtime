@@ -20,6 +20,7 @@ import type { SiteData } from "./site";
 import { interruptedCall } from "./sql";
 import { admit, breakers, settle, type CallIdentity } from "./breaker";
 import { OWNER_TICKET, verifyLiveTicket } from "./site-data/live-ticket";
+import { tokenDigest } from "./site-data/member-grants";
 import type { CallTiming, Outcome, Served } from "./types";
 import { serverTiming } from "./types";
 
@@ -34,11 +35,13 @@ const VISITOR_WAIT_MS = 15_000;
 // workerd on Naru's servers and in naru-dev (dev.ts), where site
 // databases live; the Worker on Cloudflare has none and never routes here.
 // A visitor's request is answered from the site's object instead of going on
-// to the control plane. Whatever needs the control plane
-// is sent on to it unchanged: requests with an owner token (sign-in scope and
-// renewal live in PostgreSQL), media (`_files`), batches (owner only),
-// members' queries and mutations, and any request the object will not
-// answer, such as a site whose paid status it has not had confirmed.
+// to the control plane, and so is a member's query or mutation while the
+// control plane's grant for their token holds (member-grants.ts). Whatever
+// needs the control plane is sent on to it unchanged: requests with an owner
+// token (sign-in scope and renewal live in PostgreSQL), media (`_files`),
+// batches (owner only), members' other requests and their calls without a
+// grant, and any request the object will not answer, such as a site whose
+// paid status it has not had confirmed.
 //
 // The answer is the control plane's (http.ts), from the same protocol module:
 // same headers, same caching, same errors.
@@ -115,10 +118,20 @@ async function live(request: Request, env: WebsiteEnv, site: string) {
   );
 }
 
+// A member's token, as the control plane accepts one (http.ts).
+const MEMBER_BEARER = /^bearer (m\.[A-Za-z0-9_-]{43})$/i;
+
+/** The member token a request carries, or null for any other. */
+function memberToken(request: Request) {
+  const match = MEMBER_BEARER.exec(request.headers.get("authorization") ?? "");
+  return match && match[1].startsWith("m.") ? match[1] : null;
+}
+
 /**
- * Runs a visitor's query or mutation in the site's object. What the object
- * will not answer, such as a site whose paid status it has not had
- * confirmed, goes on to the control plane.
+ * Runs a visitor's query or mutation in the site's object, or with `member`
+ * (their token), a member's. What the object will not answer, such as a
+ * site whose paid status it has not had confirmed or a member's token it
+ * holds no grant for, goes on to the control plane.
  */
 async function visit(
   request: Request,
@@ -127,6 +140,7 @@ async function visit(
   site: string,
   path: string[],
   headers: Record<string, string>,
+  member?: string,
 ) {
   const original = request.clone();
   try {
@@ -151,6 +165,14 @@ async function visit(
         name: fn,
         args: body?.args ?? null,
         clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+        ...(member
+          ? {
+              bearer: {
+                token: await tokenDigest(member),
+                origin: request.headers.get("origin"),
+              },
+            }
+          : {}),
         paused,
         deadline: Date.now() + VISITOR_WAIT_MS,
       })) as typeof outcome;
@@ -180,7 +202,7 @@ async function visit(
     // A write of the site's code the runtime stopped, which reset the object.
     const stopped = interruptedCall(error, env, "site");
     if (stopped) return refusalResponse(stopped, headers);
-    console.error("A visitor's call failed", error);
+    console.error("A visitor's or member's call failed", error);
     return protocolError(500, "Function call failed.", undefined, headers);
   }
 }
@@ -236,14 +258,18 @@ export async function website(
     request.headers.get("Upgrade")?.toLowerCase() === "websocket"
   )
     return live(request, env, site);
-  // A visitor's query or mutation: answered here, like a visitor's read.
+  // A visitor's query or mutation: answered here, like a visitor's read;
+  // and a member's, while their token's grant holds.
   if (
     Object.hasOwn(CALLS, path[0]) &&
     request.method === "POST" &&
-    !request.headers.has("authorization") &&
     NAME.test(site)
-  )
-    return visit(request, env, ctx, site, path, headers);
+  ) {
+    if (!request.headers.has("authorization"))
+      return visit(request, env, ctx, site, path, headers);
+    const member = memberToken(request);
+    if (member) return visit(request, env, ctx, site, path, headers, member);
+  }
   if (
     !NAME.test(site) ||
     request.headers.has("authorization") ||

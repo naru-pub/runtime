@@ -69,6 +69,9 @@ const OPERATIONS = [
   "restoreFrom",
   "saveRestorePoint",
   "disconnect",
+  // Ends members' grants (member-grants.ts): a token's as it signs out, or
+  // all of them.
+  "forgetMembers",
   // A site's whole database, as NDJSON (the control plane's backups).
   "dump",
   "restore",
@@ -148,6 +151,8 @@ function dispatch(
       return stub.activateFunctions(input);
     case "disconnect":
       return stub.disconnect(input);
+    case "forgetMembers":
+      return stub.forgetMembers(input);
     case "restoreFrom":
       return stub.restoreFrom(input);
     case "saveRestorePoint":
