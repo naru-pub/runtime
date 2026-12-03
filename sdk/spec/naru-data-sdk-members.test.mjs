@@ -372,7 +372,10 @@ test("query and mutate post to the site's queries and mutations, signed in or no
       calls[0].url.href,
       "https://sdk.naru.pub/api/data/v1/alice/_query/board:recent",
     );
-    assert.equal(calls[0].headers.Authorization, undefined);
+    // No header at all: a visitor's call is a simple request, with no
+    // CORS preflight before it, and its JSON goes as text/plain.
+    assert.deepEqual(calls[0].headers, {});
+    assert.equal(typeof calls[0].body, "string");
     saveMember(local);
     const member = await naru.members.session();
     respond(() => Response.json({ result: 4 }));

@@ -670,10 +670,10 @@ async function request<Result>(
       credentials: "omit",
       redirect: "error",
       cache: fresh ? "no-store" : "default",
-      headers: {
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
+      // No Content-Type: the JSON goes as text/plain, which the server takes,
+      // so a visitor's request is "simple" and needs no CORS preflight, a
+      // round trip of its own before each one. A token still needs one.
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
       body: encoded,
     });
   } catch (cause) {

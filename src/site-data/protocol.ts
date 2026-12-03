@@ -43,7 +43,13 @@ export const publicHeaders = {
   // A token renews as it is used, so the SDK is told the expiry it now has;
   // a 429 says when its limit resets.
   "Access-Control-Expose-Headers": `${OWNER_EXPIRES}, ${OWNER_EXPIRES_IN}, Retry-After`,
-  "Access-Control-Max-Age": "600",
+  // A preflight's answer, kept as long as browsers allow (Chromium two
+  // hours, Firefox a day). SDK files from 1.2.0 send their reads, queries and
+  // mutations without one; owners' and members' requests still need it.
+  "Access-Control-Max-Age": "86400",
+  // Lets the site's own pages read Server-Timing (and the request's phases)
+  // through the Resource Timing API.
+  "Timing-Allow-Origin": "*",
 };
 
 /** The headers every website response starts from, before its outcome. */

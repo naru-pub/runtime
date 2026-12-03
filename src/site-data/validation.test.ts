@@ -30,6 +30,18 @@ describe("request validation", () => {
       ).rejects.toMatchObject({ status: 400 });
     },
   );
+  test("takes text/plain only when asked to", async () => {
+    const request = () =>
+      new Request("http://localhost", {
+        method: "POST",
+        body: JSON.stringify({ args: 1 }),
+      });
+    expect(request().headers.get("content-type")).toMatch(/^text\/plain/);
+    await expect(jsonBody(request())).rejects.toMatchObject({ status: 415 });
+    await expect(jsonBody(request(), { text: true })).resolves.toEqual({
+      args: 1,
+    });
+  });
 });
 
 describe("nested function references", () => {

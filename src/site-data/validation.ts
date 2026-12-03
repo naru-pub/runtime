@@ -191,13 +191,17 @@ export function sameOrigin(request: Request) {
 }
 
 // Bound the stream, not just Content-Length (which clients can omit or forge).
+// `text` also takes the JSON as text/plain: what a browser labels a string
+// body with no Content-Type, which keeps a cross-origin request "simple", so
+// it goes without a CORS preflight. Only for the public data API, which
+// trusts no cookie: a cross-site form can send text/plain with the visitor's
+// cookies, which must never reach a cookie-authenticated route.
 export async function jsonBody(
   request: Request,
+  { text = false }: { text?: boolean } = {},
 ): Promise<Record<string, unknown>> {
-  if (
-    request.headers.get("content-type")?.split(";")[0].trim() !==
-    "application/json"
-  ) {
+  const type = request.headers.get("content-type")?.split(";")[0].trim();
+  if (type !== "application/json" && !(text && type === "text/plain")) {
     throw new DataError(415, "Use application/json.");
   }
   const reader = request.body?.getReader();

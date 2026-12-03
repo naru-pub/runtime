@@ -131,7 +131,7 @@ async function visit(
   const original = request.clone();
   try {
     const { file, fn } = functionReference(path.slice(1).join("/"));
-    const body = await jsonBody(request);
+    const body = await jsonBody(request, { text: true });
     const kind = CALLS[path[0]];
     const call: CallIdentity = { kind, file, name: fn };
     // Refused here when the whole function is paused (breaker.ts).
@@ -282,7 +282,7 @@ export async function website(
   const original = request.method === "GET" ? request : request.clone();
   try {
     const body = ["POST", "PUT"].includes(request.method)
-      ? await jsonBody(request)
+      ? await jsonBody(request, { text: true })
       : undefined;
     const stub = env.SITES.get(env.SITES.idFromName(site));
     const outcome = (await stub.serve({
