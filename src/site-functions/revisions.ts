@@ -90,6 +90,16 @@ export function forgetCachedRevisions() {
   shared.bytes = 0;
 }
 
+/** The modules a call may name: `queries/`, `mutations/` and `routes`. */
+const entryFiles = (manifest: Manifest) =>
+  Object.keys(manifest.files)
+    .filter(
+      (filename) =>
+        /^(queries|mutations)\/.+\.m?js$/.test(filename) ||
+        /^routes\.m?js$/.test(filename),
+    )
+    .sort();
+
 /** Immutable module snapshots. Mutable working files are never fetched during execution. */
 export class FunctionRevisions {
   /**
@@ -370,17 +380,20 @@ export class FunctionRevisions {
     revision: string,
   ): Promise<{ entries: string[]; modules: ModuleSources }> {
     const manifest = await this.manifest(revision);
-    const entries = Object.keys(manifest.files)
-      .filter(
-        (filename) =>
-          /^(queries|mutations)\/.+\.m?js$/.test(filename) ||
-          /^routes\.m?js$/.test(filename),
-      )
-      .sort();
+    const entries = entryFiles(manifest);
     const modules: ModuleSources = Object.create(null);
     for (const entry of entries)
       Object.assign(modules, await this.graph(revision, entry));
     return { entries, modules };
+  }
+
+  /**
+   * The modules a call may name in `revision`, from its manifest alone: what
+   * a call checks before the loader, which builds `code` only when it has
+   * no isolate for the release, so a warm call reads no module graph.
+   */
+  async entries(revision: string): Promise<string[]> {
+    return entryFiles(await this.manifest(revision));
   }
 
   async graph(revision: string, entry: string): Promise<ModuleSources> {

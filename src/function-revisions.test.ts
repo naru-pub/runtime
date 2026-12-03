@@ -182,3 +182,29 @@ test("revisions read sources from the site bucket and keep releases in the priva
     ),
   ).toBeTruthy();
 });
+
+test("a release's entries come from its manifest, with no module read", async () => {
+  const db = storage();
+  db.objects.set(
+    "alice/_naru/queries/shop.js",
+    'import { price } from "../modules/prices.js"; export function list() { return price; }',
+  );
+  db.objects.set("alice/_naru/modules/prices.js", "export const price = 1;");
+  db.objects.set("alice/_naru/mutations/buy.mjs", "export function buy() {}");
+  const revision = await new FunctionRevisions(
+    db.bucket,
+    db.bucket,
+    "alice",
+  ).publish();
+  forgetCachedRevisions();
+  const cold = new FunctionRevisions(db.bucket, db.bucket, "alice");
+  const reads = db.reads();
+  expect(await cold.entries(revision)).toEqual([
+    "mutations/buy.mjs",
+    "queries/shop.js",
+  ]);
+  expect(db.reads() - reads).toBe(1);
+  expect((await cold.code(revision)).entries).toEqual(
+    await cold.entries(revision),
+  );
+});

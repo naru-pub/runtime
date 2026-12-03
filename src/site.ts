@@ -2695,12 +2695,15 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     filename: string,
   ): Promise<SiteCode> {
     const revisions = this.revisions(site);
-    const release = await revisions.code(revision);
-    if (!release.entries.includes(filename))
+    if (!(await revisions.entries(revision)).includes(filename))
       throw new DataError(404, `This site has no _naru/${filename}.`);
-    return this.env.LOADER.get(`${site}:${revision}`, async () =>
-      workerCode(release.modules, release.entries),
-    ).getEntrypoint();
+    // The release's modules are read only for a new isolate. Walked on every
+    // call, they cost each warm call CPU in step with the site's size (about
+    // 1 ms for 30 queries sharing 200 KB of modules), on the shard's one thread.
+    return this.env.LOADER.get(`${site}:${revision}`, async () => {
+      const release = await revisions.code(revision);
+      return workerCode(release.modules, release.entries);
+    }).getEntrypoint();
   }
 
   /**
