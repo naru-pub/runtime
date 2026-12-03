@@ -67,6 +67,7 @@ type Answer =
 
 /** A release's isolate, as the Worker Loader gives it. */
 export interface SiteCode {
+  ping(): Promise<boolean>;
   run(
     invocation: Omit<Invocation, "readonly">,
     host: CallHost,
@@ -207,6 +208,11 @@ const fromBlob = (value) => {
 };
 
 export default class extends WorkerEntrypoint {
+  // Answered once the isolate is up and its modules have run: what a cold
+  // load times as its compile (site.ts siteCode).
+  async ping() {
+    return true;
+  }
   async run(call, host) {
     const unused = new Map();
     let queue = Promise.resolve();

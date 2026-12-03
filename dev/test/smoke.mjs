@@ -195,9 +195,18 @@ try {
   await timed("data kept across a restart", async () => {
     await stopped(naru);
     naru = await serve();
-    assert.deepEqual(await call(naru.origin, "_query", "notes:list"), [
+    // A new process loads the release: its first call says what that took.
+    const first = await fetch(
+      `${naru.origin}/api/data/v1/smoke/_query/notes:list`,
+      { method: "POST", body: "{}" },
+    );
+    assert.deepEqual((await first.json()).result, [
       { id: 1, text: "hi", author: null },
     ]);
+    assert.match(
+      first.headers.get("server-timing") ?? "",
+      /^load;dur=[\d.]+, fetch;dur=[\d.]+, compile;dur=[\d.]+, queue;/,
+    );
     await stopped(naru);
   });
 

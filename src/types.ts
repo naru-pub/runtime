@@ -127,6 +127,13 @@ export type Outcome<T> =
  */
 export type CallTiming = {
   load: number;
+  /**
+   * Parts of a cold `load`, for a release this process had not loaded:
+   * reading its modules from the bucket, then starting its isolate and
+   * running their top-level code.
+   */
+  fetch?: number;
+  compile?: number;
   queue: number;
   code: number;
   sql: number;

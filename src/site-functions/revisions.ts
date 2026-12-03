@@ -27,7 +27,9 @@ export interface RevisionBucket {
 const MAX_FILES = 256,
   MAX_REVISION_BYTES = 4 * 1024 * 1024,
   CACHE_BYTES = 32 * 1024 * 1024,
-  CACHE_ENTRIES = 2048;
+  CACHE_ENTRIES = 2048,
+  /** Bucket reads a cold load makes at once. */
+  FETCHES = 16;
 type Manifest = {
   version: 2;
   publication: string;
@@ -381,6 +383,19 @@ export class FunctionRevisions {
   ): Promise<{ entries: string[]; modules: ModuleSources }> {
     const manifest = await this.manifest(revision);
     const entries = entryFiles(manifest);
+    // Every module file the release has, fetched at once, so the graphs
+    // below find them cached: walked entry by entry, a cold load waited on
+    // one bucket round trip after another, up to seconds for a large site.
+    const files = Object.keys(manifest.files).filter((filename) =>
+      /\.m?js$/.test(filename),
+    );
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(FETCHES, files.length) }, async () => {
+        while (next < files.length)
+          await this.source(revision, manifest, files[next++]);
+      }),
+    );
     const modules: ModuleSources = Object.create(null);
     for (const entry of entries)
       Object.assign(modules, await this.graph(revision, entry));

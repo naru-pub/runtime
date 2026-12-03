@@ -112,6 +112,8 @@ const MAX_REFRESH_RUNS = 200;
 const MAX_LIVE_WAITING = 200;
 /** WebSocket.OPEN, as the runtime's sockets say it. */
 const WEBSOCKET_OPEN = 1;
+/** Releases whose isolates this process has started (siteCode), by key. */
+const loadedReleases = new Set<string>();
 const liveSend = (socket: WebSocket, message: unknown) => {
   try {
     socket.send(JSON.stringify(message));
@@ -2537,6 +2539,7 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     const kind = input.kind;
     const readonly = kind === "query" || kind === "route";
     let filename: string, code: SiteCode;
+    let cold: { fetch?: number; compile?: number } = {};
     try {
       if (!["query", "mutation", "route"].includes(kind))
         throw new DataError(400, "Invalid call.");
@@ -2554,7 +2557,7 @@ export class SiteData extends DurableObject<SiteDataEnv> {
           ? "routes"
           : `${kind === "query" ? "queries" : "mutations"}/${input.file}`,
       );
-      code = await this.siteCode(input.site, revision, filename);
+      ({ code, ...cold } = await this.siteCode(input.site, revision, filename));
     } catch (error) {
       if (error instanceof DataError)
         return this.run(() => {
@@ -2669,6 +2672,7 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     if (outcome.ok)
       outcome.value.timing = {
         load: loaded - arrived,
+        ...cold,
         queue: turn - loaded,
         code: Math.max(0, finished - turn - figures.objectMs),
         sql: figures.objectMs,
@@ -2693,17 +2697,35 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     site: string,
     revision: string,
     filename: string,
-  ): Promise<SiteCode> {
+  ): Promise<{ code: SiteCode; fetch?: number; compile?: number }> {
     const revisions = this.revisions(site);
     if (!(await revisions.entries(revision)).includes(filename))
       throw new DataError(404, `This site has no _naru/${filename}.`);
+    const key = `${site}:${revision}`;
     // The release's modules are read only for a new isolate. Walked on every
     // call, they cost each warm call CPU in step with the site's size (about
     // 1 ms for 30 queries sharing 200 KB of modules), on the shard's one thread.
-    return this.env.LOADER.get(`${site}:${revision}`, async () => {
+    const getCode = async () => {
       const release = await revisions.code(revision);
       return workerCode(release.modules, release.entries);
-    }).getEntrypoint();
+    };
+    if (loadedReleases.has(key))
+      return { code: this.env.LOADER.get(key, getCode).getEntrypoint() };
+    // A release this process has not loaded: its modules are read, and its
+    // isolate started, here, outside the call's transaction, each timed
+    // for the call's Server-Timing. (One the loader unloaded since is read
+    // again in getCode, at its next call.)
+    const started = performance.now();
+    const fetched = await getCode();
+    const read = performance.now();
+    const code = this.env.LOADER.get(key, async () => fetched).getEntrypoint();
+    // Modules whose top-level code throws fail the call as before, in run.
+    if (!(await code.ping().catch(() => false)))
+      return { code, fetch: read - started };
+    loadedReleases.add(key);
+    if (loadedReleases.size > 4096)
+      loadedReleases.delete(loadedReleases.values().next().value!);
+    return { code, fetch: read - started, compile: performance.now() - read };
   }
 
   /**
