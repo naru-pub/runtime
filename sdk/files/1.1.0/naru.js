@@ -185,21 +185,32 @@ async function request(
     target.searchParams.set("fresh", "1");
     url = target.href;
   }
+  // Signed in, a call to the data API goes as a "simple" request as well, with
+  // no CORS preflight before it: a POST whose method is in its URL and whose
+  // token is in its body, which sdk.naru.pub turns back into the request it
+  // stands for. Sign-out, on naru.pub, still sends the token as a header.
+  const tunnel = Boolean(token) && url.startsWith(`${DATA_API}/`);
+  if (tunnel) {
+    const target = new URL(url);
+    target.searchParams.set("method", method);
+    url = target.href;
+  }
   // Serialization errors are input errors, never network failures.
-  const encoded = body === undefined ? undefined : JSON.stringify(body);
+  const sent = tunnel ? { ...body, token } : body;
+  const encoded = sent === undefined ? undefined : JSON.stringify(sent);
   let response;
   try {
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     response = await fetch(url, {
-      method,
+      method: tunnel ? "POST" : method,
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       credentials: "omit",
       redirect: "error",
       cache: fresh ? "no-store" : "default",
       // No Content-Type: the JSON goes as text/plain, which the server takes,
-      // so a visitor's request is "simple" and needs no CORS preflight, a
-      // round trip of its own before each one. A token still needs one.
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      // so the request is "simple" and needs no CORS preflight, a round trip
+      // of its own before each one.
+      headers: token && !tunnel ? { Authorization: `Bearer ${token}` } : {},
       body: encoded,
     });
   } catch (cause) {

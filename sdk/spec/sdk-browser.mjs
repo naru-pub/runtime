@@ -1,5 +1,27 @@
 // The browser a test of the Data SDK runs it in (naru-data-sdk*.test.mjs).
 
+/**
+ * A signed-in call as the request it stands for, as sdk.naru.pub turns it
+ * back (runtime/src/website.ts `signedIn`): SDK files send it as a POST with
+ * its method in ?method= and its token in its body, so it needs no CORS
+ * preflight. Tests describe what the call means; `wire` keeps what was sent.
+ */
+function unwrap(call) {
+  const method = call.url.searchParams.get("method");
+  if (call.method !== "POST" || method === null) return call;
+  const { token, ...rest } = JSON.parse(call.body);
+  const url = new URL(call.url);
+  url.searchParams.delete("method");
+  return {
+    ...call,
+    url,
+    method,
+    headers: { ...call.headers, Authorization: `Bearer ${token}` },
+    body: ["POST", "PUT"].includes(method) ? JSON.stringify(rest) : undefined,
+    wire: call,
+  };
+}
+
 // The SDK reads location, sessionStorage, localStorage and history as
 // globals, the way a page does. Each test gets a fresh set, and every call
 // fetch receives. `local` is the site's localStorage, which outlives a tab:
@@ -53,7 +75,7 @@ export async function browser(
       replaceState: (_state, _title, url) => (location.href = url),
     },
     fetch: async (url, init = {}) => {
-      const call = { url: new URL(url), method: "GET", ...init };
+      const call = unwrap({ url: new URL(url), method: "GET", ...init });
       calls.push(call);
       return respond(call);
     },

@@ -650,6 +650,45 @@ test("the admin client sends its token and forgets it when the session ends", as
   });
 });
 
+test("signed-in calls go as simple requests, with no CORS preflight; sign-out keeps the header", async () => {
+  await browser(async ({ calls, respond, sessions }) => {
+    saveSession(sessions);
+    const admin = await adminSession();
+    const token = "t".repeat(43);
+    respond(() => Response.json(written()));
+    await admin.collection("posts").set("one", { title: "x" });
+    respond(() => Response.json({ document: written() }));
+    await admin.collection("posts").get("one");
+    respond(() => Response.json({}));
+    await admin.collection("posts").delete("one");
+    // A POST with no header of its own: text/plain, which the browser sends
+    // without asking first. Its method in the URL, its token in its body.
+    for (const call of calls) {
+      assert.equal(call.wire.method, "POST");
+      assert.deepEqual(call.wire.headers, {});
+      assert.equal(call.wire.url.origin, "https://sdk.naru.pub");
+      assert.equal(call.wire.credentials, "omit");
+      assert.equal(JSON.parse(call.wire.body).token, token);
+    }
+    assert.deepEqual(
+      calls.map(({ wire }) => wire.url.searchParams.get("method")),
+      ["PUT", "GET", "DELETE"],
+    );
+    assert.deepEqual(JSON.parse(calls[0].wire.body), {
+      data: { title: "x" },
+      token,
+    });
+    assert.deepEqual(JSON.parse(calls[2].wire.body), { token });
+    // Sign-out is naru.pub's, which takes the token as a header only.
+    respond(() => Response.json({ success: true }));
+    await admin.signOut();
+    const revoke = calls.at(-1);
+    assert.equal(revoke.url.href, "https://naru.pub/api/data-auth/v1/revoke");
+    assert.equal(revoke.wire, undefined);
+    assert.equal(revoke.headers.Authorization, `Bearer ${token}`);
+  });
+});
+
 test("a renewed token keeps working past the expiry the session was stored with", async () => {
   await browser(async ({ respond, sessions }) => {
     saveSession(sessions);

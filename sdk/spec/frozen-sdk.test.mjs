@@ -10,10 +10,12 @@ import { readFile } from "node:fs/promises";
 // checksum that replaces the one here.
 // 2026-12-04, 1.0.0 and 1.1.0: JSON bodies go without a Content-Type, as
 // text/plain, so a visitor's query, mutation or write needs no CORS
-// preflight. Nothing a site calls changed.
+// preflight. Nothing a site calls changed. The same day, signed-in calls to
+// the data API too: a POST with its method in ?method= and its token in its
+// body, which sdk.naru.pub turns back into the request (website.ts).
 const FROZEN = {
   "1.0.0/naru.js":
-    "73f223ed86dd55c547a09eb909f50cfad7af1704c6ae46a187505eaa7177b280",
+    "f60e37454bbf2f7a19a8db09437bbf65b0eb68ec7ac20b2e6d3128075ad9ddf4",
   "1.0.0/naru.d.ts":
     "834f017bbc2fed42e002fcdf2d8dce4b29298cdd62c9c79e7912d2ac2c396b08",
   // 2026-11-29: a live connection's reconnections are spread over seconds
@@ -21,7 +23,7 @@ const FROZEN = {
   // come back at once; and a token Naru refused is not sent again (site
   // code's own AUTH_REQUIRED keeps it). Nothing a site calls changed.
   "1.1.0/naru.js":
-    "83dd010c4eecf9b155c97563071b65e1db6e54c00b012ab863efdf3234e3d6ef",
+    "6f52fdf99c3643dd7b0bd420f94eee778737c4d547220bec42bb339ef119e381",
   "1.1.0/naru.d.ts":
     "f0b5b53a9de75ba05f4fcb4ffb2758cae0df3312c60b18634e998e3c24410cc6",
   "1.1.0/functions.d.ts":

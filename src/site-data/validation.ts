@@ -196,9 +196,14 @@ export function sameOrigin(request: Request) {
 // it goes without a CORS preflight. Only for the public data API, which
 // trusts no cookie: a cross-site form can send text/plain with the visitor's
 // cookies, which must never reach a cookie-authenticated route.
+// `limit` lets a signed-in call's body carry its token beside a body that is
+// itself at the limit (website.ts `signedIn`).
 export async function jsonBody(
   request: Request,
-  { text = false }: { text?: boolean } = {},
+  {
+    text = false,
+    limit = MAX_DOCUMENT_BYTES,
+  }: { text?: boolean; limit?: number } = {},
 ): Promise<Record<string, unknown>> {
   const type = request.headers.get("content-type")?.split(";")[0].trim();
   if (type !== "application/json" && !(text && type === "text/plain")) {
@@ -212,7 +217,7 @@ export async function jsonBody(
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_DOCUMENT_BYTES) {
+    if (size > limit) {
       await reader.cancel();
       throw new DataError(413, "Request exceeds 64 KiB.");
     }

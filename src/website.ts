@@ -10,6 +10,7 @@ import {
   DataError,
   functionReference,
   jsonBody,
+  MAX_DOCUMENT_BYTES,
   NAME,
   protocolError,
   refusalResponse,
@@ -73,6 +74,48 @@ export interface WebsiteEnv {
 }
 
 const METHODS = ["GET", "POST", "PUT", "DELETE"];
+
+/** An owner's token, or a member's ("m."), as the control plane takes it. */
+const TOKEN = /^(?:m\.)?[A-Za-z0-9_-]{43}$/;
+
+/**
+ * A signed-in call as SDK files send it to stay a "simple" request, with no
+ * CORS preflight: a POST naming its method in `?method=`, with its token in
+ * its JSON body beside what the body would otherwise be. Turned back into the
+ * request it stands for, with the token as its Authorization header, before
+ * anything else sees it, so everything after (the control plane included)
+ * answers it as it answered the header. A token is not ambient, as a cookie
+ * is: a page that could send one could already send the header. Its Origin is
+ * kept, which an owner's token is checked against.
+ */
+async function signedIn(request: Request): Promise<Request> {
+  const url = new URL(request.url);
+  const method = url.searchParams.get("method");
+  if (request.method !== "POST" || method === null) return request;
+  if (!METHODS.includes(method) || request.headers.has("authorization"))
+    throw new DataError(400, "Invalid signed-in request.");
+  const { token, ...body } = await jsonBody(request, {
+    text: true,
+    // The token and its key, beside a body at the limit.
+    limit: MAX_DOCUMENT_BYTES + 128,
+  });
+  if (typeof token !== "string" || !TOKEN.test(token))
+    throw new DataError(401, "Invalid sign-in token.");
+  const bodied = method === "POST" || method === "PUT";
+  if (!bodied && Object.keys(body).length)
+    throw new DataError(400, `A ${method} has no body.`);
+  url.searchParams.delete("method");
+  const headers = new Headers(request.headers);
+  headers.set("Authorization", `Bearer ${token}`);
+  headers.delete("Content-Length");
+  if (bodied) headers.set("Content-Type", "application/json");
+  else headers.delete("Content-Type");
+  return new Request(url, {
+    method,
+    headers,
+    body: bodied ? JSON.stringify(body) : null,
+  });
+}
 
 // Sites whose monthly budget is spent, until it resets, so that refusing them
 // costs this isolate a map lookup rather than the object a request.
@@ -247,9 +290,23 @@ export async function website(
   site: string,
   path: string[],
 ): Promise<Response> {
-  const headers = websiteHeaders(request);
   if (request.method === "OPTIONS")
-    return new Response(null, { status: 204, headers });
+    return new Response(null, {
+      status: 204,
+      headers: websiteHeaders(request),
+    });
+  try {
+    request = await signedIn(request);
+  } catch (error) {
+    if (!(error instanceof DataError)) throw error;
+    return protocolError(
+      error.status,
+      error.message,
+      error.code,
+      websiteHeaders(request),
+    );
+  }
+  const headers = websiteHeaders(request);
   // A live connection: opened here, held by the site's object. Asking for a
   // member's ticket (POST, with their token) goes to the control plane below.
   if (

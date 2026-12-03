@@ -241,6 +241,34 @@ try {
         },
       );
       assert.equal(refused.status, 403);
+      // As SDK files send a signed-in call, to need no CORS preflight: a
+      // text/plain POST with its method in ?method= and its token in its
+      // body. Answered as the header is.
+      const simple = (path, method, signedIn, body = {}) =>
+        fetch(`${local.origin}/api/data/v1/smoke/${path}?method=${method}`, {
+          method: "POST",
+          headers: { "content-type": "text/plain;charset=UTF-8" },
+          body: JSON.stringify({
+            ...body,
+            token: signedIn.headers.authorization.replace(/^Bearer /, ""),
+          }),
+        });
+      const added = await simple("_mutate/notes:add", "POST", alice, {
+        args: { text: "b" },
+      });
+      assert.equal(added.status, 200, await added.clone().text());
+      assert.deepEqual(
+        (await call(local.origin, "_query", "notes:list")).map(
+          (row) => row.author,
+        ),
+        ["owner", alice.memberId, alice.memberId],
+      );
+      assert.equal(
+        (await simple("_query/notes:list", "POST", banned)).status,
+        403,
+      );
+      const read = await simple("notes", "GET", owner);
+      assert.ok(read.status < 500, `${read.status} ${await read.text()}`);
       // A browser target gets an init script that keeps the session where
       // the SDK looks for it.
       const scripts = [];

@@ -305,10 +305,14 @@ const errorCode = (status: number, code: unknown): NaruErrorCode => {
   return "INVALID_REQUEST";
 };
 const CONTROL_PLANE = "https://naru.pub";
+// The data API, served from Seoul (sdk.naru.pub) since 2026-12-04, as 1.1.0's
+// is; sign-in stays on naru.pub.
+const DATA_API = "https://sdk.naru.pub";
 const SITE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const ID = /^[a-zA-Z0-9_-]{1,64}$/;
-// Where requests go: always naru.pub. A page on alice.naru.pub belongs to the
-// site alice, so only custom domains and local development say which site.
+// Where requests go: the data API at sdk.naru.pub, sign-in at naru.pub. A
+// page on alice.naru.pub belongs to the site alice, so only custom domains and
+// local development say which site.
 function target({ site }: { site?: string } = {}): Context {
   site ||= /^([a-z0-9-]+)\.naru\.pub$/.exec(
     globalThis.location?.hostname ?? "",
@@ -320,7 +324,7 @@ function target({ site }: { site?: string } = {}): Context {
   return {
     site,
     origin: CONTROL_PLANE,
-    root: `${CONTROL_PLANE}/api/data/v1/${site}`,
+    root: `${DATA_API}/api/data/v1/${site}`,
   };
 }
 
@@ -398,20 +402,31 @@ async function request<Result>(
     target.searchParams.set("fresh", "1");
     url = target.href;
   }
+  // Signed in, a call to the data API goes as a "simple" request as well, with
+  // no CORS preflight before it: a POST whose method is in its URL and whose
+  // token is in its body, which sdk.naru.pub turns back into the request it
+  // stands for. Sign-out, on naru.pub, still sends the token as a header.
+  const tunnel = Boolean(token) && url.startsWith(`${DATA_API}/`);
+  if (tunnel) {
+    const target = new URL(url);
+    target.searchParams.set("method", method);
+    url = target.href;
+  }
   // Serialization errors are input errors, never network failures.
-  const encoded = body === undefined ? undefined : JSON.stringify(body);
+  const sent = tunnel ? { ...(body as object | undefined), token } : body;
+  const encoded = sent === undefined ? undefined : JSON.stringify(sent);
   let response;
   try {
     response = await fetch(url, {
-      method,
+      method: tunnel ? "POST" : method,
       signal,
       credentials: "omit",
       redirect: "error",
       cache: fresh ? "no-store" : "default",
       // No Content-Type: the JSON goes as text/plain, which the server takes,
-      // so a visitor's request is "simple" and needs no CORS preflight, a
-      // round trip of its own before each one. A token still needs one.
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      // so the request is "simple" and needs no CORS preflight, a round trip
+      // of its own before each one.
+      headers: token && !tunnel ? { Authorization: `Bearer ${token}` } : {},
       body: encoded,
     });
   } catch (cause) {
