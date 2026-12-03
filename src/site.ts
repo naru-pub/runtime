@@ -153,6 +153,7 @@ import {
   type SqlValue,
 } from "./query";
 import type {
+  CallTiming,
   Collection,
   EdgeConfiguration,
   ExecuteInput,
@@ -2497,7 +2498,10 @@ export class SiteData extends DurableObject<SiteDataEnv> {
      * not run (callerGone).
      */
     deadline?: number;
-  }): Promise<Outcome<{ result: unknown; tables?: string[] }>> {
+  }): Promise<
+    Outcome<{ result: unknown; tables?: string[]; timing?: CallTiming }>
+  > {
+    const arrived = performance.now();
     const late = () =>
       input.deadline !== undefined && Date.now() >= input.deadline;
     if (late()) return this.shed(input.site, "call");
@@ -2532,6 +2536,7 @@ export class SiteData extends DurableObject<SiteDataEnv> {
         });
       throw error;
     }
+    const loaded = performance.now();
     // Its code loaded, which may have waited behind other calls.
     if (late()) return this.shed(input.site, "call");
     const admitted = this.run(() => {
@@ -2594,10 +2599,16 @@ export class SiteData extends DurableObject<SiteDataEnv> {
         }),
         figures,
       );
-    let outcome: Outcome<{ result: unknown; tables?: string[] }>;
+    let outcome: Outcome<{
+      result: unknown;
+      tables?: string[];
+      timing?: CallTiming;
+    }>;
     let gone = false;
+    let turn = started;
     try {
       outcome = await this.transact(async () => {
+        turn = performance.now();
         // Its turn at last, after every call before it: one whose caller
         // has gone is dropped unrun, so a backlog drains instead of each
         // call in it running for no one while new ones queue behind.
@@ -2627,8 +2638,17 @@ export class SiteData extends DurableObject<SiteDataEnv> {
       this.noteShed(input.site, "call");
       return outcome;
     }
+    const finished = performance.now();
+    // Where the call's time went, for its Server-Timing (website.ts).
+    if (outcome.ok)
+      outcome.value.timing = {
+        load: loaded - arrived,
+        queue: turn - loaded,
+        code: Math.max(0, finished - turn - figures.objectMs),
+        sql: figures.objectMs,
+      };
     this.noteCall({
-      ms: performance.now() - started,
+      ms: finished - started,
       object_ms: figures.objectMs,
       operations: figures.operations,
       rows: this.rowsRead - rowsBefore,
@@ -2672,7 +2692,12 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     paused?: unknown;
     /** When the visitor's browser stops waiting (ms). */
     deadline?: number;
-  }): Promise<Outcome<{ pass: true } | { pass?: undefined; result: unknown }>> {
+  }): Promise<
+    Outcome<
+      | { pass: true }
+      | { pass?: undefined; result: unknown; timing?: CallTiming }
+    >
+  > {
     const ownerId = this.meta("owner_id");
     const until = this.meta("entitled_until");
     const now = Date.now();
@@ -2691,7 +2716,10 @@ export class SiteData extends DurableObject<SiteDataEnv> {
       visitor: true,
     });
     if (!outcome.ok) return outcome;
-    return { ok: true, value: { result: outcome.value.result } };
+    return {
+      ok: true,
+      value: { result: outcome.value.result, timing: outcome.value.timing },
+    };
   }
 
   /**

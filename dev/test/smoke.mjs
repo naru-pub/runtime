@@ -105,6 +105,19 @@ try {
     assert.deepEqual(await call(origin, "_query", "notes:list"), [
       { id: 1, text: "hi", author: null },
     ]);
+    // A visitor's call says where its time went (website.ts).
+    const timing = await fetch(
+      `${origin}/api/data/v1/smoke/_query/notes:list`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      },
+    );
+    assert.match(
+      timing.headers.get("server-timing") ?? "",
+      /^load;dur=[\d.]+, queue;dur=[\d.]+, code;dur=[\d.]+, sql;dur=[\d.]+, object;dur=[\d.]+$/,
+    );
     const route = await fetch(`${origin}/notes/1`);
     assert.equal(route.status, 200);
     assert.match(await route.text(), /<meta name="note" content="hi">/);

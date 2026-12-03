@@ -118,6 +118,27 @@ export type Outcome<T> =
       };
     };
 
+/**
+ * Where a site function's call spent its time in the object, in ms: loading
+ * the release's isolate, waiting for the object's turn, the code itself, and
+ * the database operations it asked for. Sent as Server-Timing (website.ts).
+ * workerd's clocks move only across I/O, so a stretch of pure computation
+ * shows up in whichever phase ends with the next I/O.
+ */
+export type CallTiming = {
+  load: number;
+  queue: number;
+  code: number;
+  sql: number;
+};
+
+/** A Server-Timing header's value for `phases`, in ms. */
+export function serverTiming(phases: Record<string, number>) {
+  return Object.entries(phases)
+    .map(([name, ms]) => `${name};dur=${Math.max(0, ms).toFixed(1)}`)
+    .join(", ");
+}
+
 /** A request the object answers itself, at the edge, for a visitor. */
 export type ServeInput = Omit<ExecuteInput, "ownerId" | "access">;
 /** Answered, or to be sent on to the control plane. */

@@ -20,7 +20,8 @@ import type { SiteData } from "./site";
 import { interruptedCall } from "./sql";
 import { admit, breakers, settle, type CallIdentity } from "./breaker";
 import { OWNER_TICKET, verifyLiveTicket } from "./site-data/live-ticket";
-import type { Outcome, Served } from "./types";
+import type { CallTiming, Outcome, Served } from "./types";
+import { serverTiming } from "./types";
 
 /**
  * How long a visitor's browser waits for a call (naru.js's
@@ -138,8 +139,10 @@ async function visit(
     if (refusal) return refusalResponse(refusal, headers);
     const stub = env.SITES.get(env.SITES.idFromName(site));
     let outcome: Outcome<
-      { pass: true } | { pass?: undefined; result: unknown }
+      | { pass: true }
+      | { pass?: undefined; result: unknown; timing?: CallTiming }
     >;
+    const sent = performance.now();
     try {
       outcome = (await stub.visit({
         site,
@@ -158,7 +161,20 @@ async function visit(
     settle(env.SITES, ctx, site, call);
     if (!outcome.ok) return refusalResponse(outcome.error, headers);
     if (outcome.value.pass) return passThrough(original, env);
-    return Response.json({ result: outcome.value.result }, { headers });
+    const { result, timing } = outcome.value;
+    return Response.json(
+      { result },
+      {
+        headers: {
+          ...headers,
+          // The object's phases, and the whole call to it.
+          "Server-Timing": serverTiming({
+            ...timing,
+            object: performance.now() - sent,
+          }),
+        },
+      },
+    );
   } catch (error) {
     if (error instanceof DataError) return refusalResponse(error, headers);
     // A write of the site's code the runtime stopped, which reset the object.
