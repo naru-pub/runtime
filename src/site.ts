@@ -2566,14 +2566,13 @@ export class SiteData extends DurableObject<SiteDataEnv> {
       name(input.name);
       const revision = this.meta("functions_revision");
       if (!revision) throw unpublished();
-      const revisions = this.revisions(input.site);
-      filename = await revisions.entry(
+      ({ code, filename, ...cold } = await this.siteCode(
+        input.site,
         revision,
         kind === "route"
           ? "routes"
           : `${kind === "query" ? "queries" : "mutations"}/${input.file}`,
-      );
-      ({ code, ...cold } = await this.siteCode(input.site, revision, filename));
+      ));
     } catch (error) {
       if (error instanceof DataError)
         return this.run(() => {
@@ -2712,11 +2711,20 @@ export class SiteData extends DurableObject<SiteDataEnv> {
   private async siteCode(
     site: string,
     revision: string,
-    filename: string,
-  ): Promise<{ code: SiteCode } & ColdLoad> {
+    path: string,
+  ): Promise<{ code: SiteCode; filename: string } & ColdLoad> {
     const key = `${site}:${revision}`;
-    const missing = () =>
-      new DataError(404, `This site has no _naru/${filename}.`);
+    // The published file for `path`: `.js`, or `.mjs` when that is what the
+    // release has (revisions.ts entry), from the release's own list, so a
+    // stored release needs no manifest from the bucket either.
+    const file = (entries: string[]) => {
+      const filename = entries.includes(`${path}.mjs`)
+        ? `${path}.mjs`
+        : `${path}.js`;
+      if (!entries.includes(filename))
+        throw new DataError(404, `This site has no _naru/${filename}.`);
+      return filename;
+    };
     // The release's modules are read only for a new isolate. Walked on every
     // call, they cost each warm call CPU in step with the site's size (about
     // 1 ms for 30 queries sharing 200 KB of modules), on the shard's one thread.
@@ -2725,10 +2733,11 @@ export class SiteData extends DurableObject<SiteDataEnv> {
       return workerCode(release.modules, release.entries);
     };
     const loaded = loadedReleases.get(key);
-    if (loaded) {
-      if (!loaded.includes(filename)) throw missing();
-      return { code: this.env.LOADER.get(key, getCode).getEntrypoint() };
-    }
+    if (loaded)
+      return {
+        code: this.env.LOADER.get(key, getCode).getEntrypoint(),
+        filename: file(loaded),
+      };
     // A release this process has not loaded: read, and its isolate started,
     // here, outside the call's transaction, once for the calls that arrive
     // together, and timed for the first one's Server-Timing. (One the loader
@@ -2742,9 +2751,9 @@ export class SiteData extends DurableObject<SiteDataEnv> {
       loadingReleases.set(key, loading);
     }
     const { entries, timing } = await loading;
-    if (!entries.includes(filename)) throw missing();
     return {
       code: this.env.LOADER.get(key, getCode).getEntrypoint(),
+      filename: file(entries),
       ...(first ? timing : {}),
     };
   }
