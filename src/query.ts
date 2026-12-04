@@ -43,6 +43,15 @@ export const SCHEMA = `
     hour INTEGER PRIMARY KEY,
     counts TEXT NOT NULL
   );
+  -- The active release's modules (site.ts storedRelease), so a new process
+  -- needs no bucket to start the site's isolate: Naru's copy of _naru/,
+  -- not the site's data, so dumps and the quota leave it out.
+  CREATE TABLE IF NOT EXISTS _naru_code (
+    revision TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    source TEXT NOT NULL,
+    PRIMARY KEY (revision, filename)
+  );
   CREATE TABLE IF NOT EXISTS _naru_media (
     id TEXT PRIMARY KEY,
     url TEXT NOT NULL UNIQUE,

@@ -1,3 +1,4 @@
+import type { ModuleSources } from "./modules";
 import { countLimitTrip } from "./limit-trips";
 import {
   OWNER_QUERIES_PER_MINUTE,
@@ -112,8 +113,20 @@ const MAX_REFRESH_RUNS = 200;
 const MAX_LIVE_WAITING = 200;
 /** WebSocket.OPEN, as the runtime's sockets say it. */
 const WEBSOCKET_OPEN = 1;
-/** Releases whose isolates this process has started (siteCode), by key. */
-const loadedReleases = new Set<string>();
+/**
+ * Releases whose isolates this process has started (siteCode), by key, with
+ * the modules a call may name; and those being started, which calls that
+ * arrive meanwhile wait for.
+ */
+const loadedReleases = new Map<string, string[]>();
+const loadingReleases = new Map<
+  string,
+  Promise<{ entries: string[]; timing: ColdLoad }>
+>();
+/** Not a module: `_naru_code`'s row of a release's entries. */
+const ENTRIES_ROW = "";
+/** A cold load's parts (types.ts CallTiming). */
+type ColdLoad = { fetch?: number; read?: number; compile?: number };
 const liveSend = (socket: WebSocket, message: unknown) => {
   try {
     socket.send(JSON.stringify(message));
@@ -2011,7 +2024,10 @@ export class SiteData extends DurableObject<SiteDataEnv> {
   private checkDatabaseSize() {
     // A dump's snapshot or a restore's staging tables are not the site's.
     if (
-      this.sql.databaseSize - this.snapshotBytes - this.stagedBytes >
+      this.sql.databaseSize -
+        this.snapshotBytes -
+        this.stagedBytes -
+        this.storedCodeBytes() >
       MAX_SITE_BYTES
     )
       throw new DataError(
@@ -2539,7 +2555,7 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     const kind = input.kind;
     const readonly = kind === "query" || kind === "route";
     let filename: string, code: SiteCode;
-    let cold: { fetch?: number; compile?: number } = {};
+    let cold: ColdLoad = {};
     try {
       if (!["query", "mutation", "route"].includes(kind))
         throw new DataError(400, "Invalid call.");
@@ -2697,35 +2713,130 @@ export class SiteData extends DurableObject<SiteDataEnv> {
     site: string,
     revision: string,
     filename: string,
-  ): Promise<{ code: SiteCode; fetch?: number; compile?: number }> {
-    const revisions = this.revisions(site);
-    if (!(await revisions.entries(revision)).includes(filename))
-      throw new DataError(404, `This site has no _naru/${filename}.`);
+  ): Promise<{ code: SiteCode } & ColdLoad> {
     const key = `${site}:${revision}`;
+    const missing = () =>
+      new DataError(404, `This site has no _naru/${filename}.`);
     // The release's modules are read only for a new isolate. Walked on every
     // call, they cost each warm call CPU in step with the site's size (about
     // 1 ms for 30 queries sharing 200 KB of modules), on the shard's one thread.
     const getCode = async () => {
-      const release = await revisions.code(revision);
+      const release = await this.release(site, revision);
       return workerCode(release.modules, release.entries);
     };
-    if (loadedReleases.has(key))
+    const loaded = loadedReleases.get(key);
+    if (loaded) {
+      if (!loaded.includes(filename)) throw missing();
       return { code: this.env.LOADER.get(key, getCode).getEntrypoint() };
-    // A release this process has not loaded: its modules are read, and its
-    // isolate started, here, outside the call's transaction, each timed
-    // for the call's Server-Timing. (One the loader unloaded since is read
-    // again in getCode, at its next call.)
+    }
+    // A release this process has not loaded: read, and its isolate started,
+    // here, outside the call's transaction, once for the calls that arrive
+    // together, and timed for the first one's Server-Timing. (One the loader
+    // unloaded since is read again in getCode, at its next call.)
+    let loading = loadingReleases.get(key);
+    const first = !loading;
+    if (!loading) {
+      loading = this.load(site, revision).finally(() =>
+        loadingReleases.delete(key),
+      );
+      loadingReleases.set(key, loading);
+    }
+    const { entries, timing } = await loading;
+    if (!entries.includes(filename)) throw missing();
+    return {
+      code: this.env.LOADER.get(key, getCode).getEntrypoint(),
+      ...(first ? timing : {}),
+    };
+  }
+
+  /** A release's isolate started, with its entries and what that took. */
+  private async load(site: string, revision: string) {
+    const key = `${site}:${revision}`;
     const started = performance.now();
-    const fetched = await getCode();
+    const { release, stored } = await this.storedRelease(site, revision);
     const read = performance.now();
-    const code = this.env.LOADER.get(key, async () => fetched).getEntrypoint();
+    const code = this.env.LOADER.get(key, async () =>
+      workerCode(release.modules, release.entries),
+    ).getEntrypoint();
+    const timing: ColdLoad = {
+      [stored ? "read" : "fetch"]: read - started,
+    };
     // Modules whose top-level code throws fail the call as before, in run.
-    if (!(await code.ping().catch(() => false)))
-      return { code, fetch: read - started };
-    loadedReleases.add(key);
-    if (loadedReleases.size > 4096)
-      loadedReleases.delete(loadedReleases.values().next().value!);
-    return { code, fetch: read - started, compile: performance.now() - read };
+    if (await code.ping().catch(() => false)) {
+      timing.compile = performance.now() - read;
+      loadedReleases.set(key, release.entries);
+      if (loadedReleases.size > 4096)
+        loadedReleases.delete(loadedReleases.keys().next().value!);
+    }
+    return { entries: release.entries, timing };
+  }
+
+  /** `revision`'s modules, from this database or else the bucket. */
+  private async release(site: string, revision: string) {
+    return (await this.storedRelease(site, revision)).release;
+  }
+
+  /**
+   * `revision`'s modules as `_naru_code` keeps them, so that a new process
+   * starts a site's isolate without the bucket (a round trip to R2 for the
+   * manifest and another for the files); read from the bucket, and kept
+   * there in place of any other release, when it has not got them.
+   */
+  private async storedRelease(
+    site: string,
+    revision: string,
+  ): Promise<{
+    release: { entries: string[]; modules: ModuleSources };
+    stored: boolean;
+  }> {
+    const rows = this.sql
+      .exec(
+        "SELECT filename, source FROM _naru_code WHERE revision = ?",
+        revision,
+      )
+      .toArray();
+    if (rows.length) {
+      const modules: ModuleSources = Object.create(null);
+      const entries: string[] = [];
+      for (const row of rows) {
+        const filename = String(row.filename);
+        if (filename === ENTRIES_ROW)
+          entries.push(...JSON.parse(String(row.source)));
+        else modules[filename] = String(row.source);
+      }
+      return { release: { entries, modules }, stored: true };
+    }
+    const release = await this.revisions(site).code(revision);
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM _naru_code");
+      this.sql.exec(
+        "INSERT INTO _naru_code (revision, filename, source) VALUES (?, ?, ?)",
+        revision,
+        ENTRIES_ROW,
+        JSON.stringify(release.entries),
+      );
+      for (const [filename, source] of Object.entries(release.modules))
+        this.sql.exec(
+          "INSERT INTO _naru_code (revision, filename, source) VALUES (?, ?, ?)",
+          revision,
+          filename,
+          source,
+        );
+    });
+    this.codeBytes = null;
+    return { release, stored: false };
+  }
+
+  /** What `_naru_code` takes of the database, which the quota leaves out. */
+  private codeBytes: number | null = null;
+  private storedCodeBytes() {
+    return (this.codeBytes ??= Number(
+      this.sql
+        .exec(
+          "SELECT coalesce(sum(length(CAST(source AS BLOB))), 0) AS n FROM _naru_code",
+        )
+        .one().n,
+    ));
   }
 
   /**

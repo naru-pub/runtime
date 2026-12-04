@@ -195,7 +195,10 @@ try {
   await timed("data kept across a restart", async () => {
     await stopped(naru);
     naru = await serve();
-    // A new process loads the release: its first call says what that took.
+    // A new process loads the release, and its first call says what that
+    // took: from the bucket here, since naru-dev publishes _naru/ again as
+    // it starts; from the site's own database (read) where the release is
+    // the one the last process kept.
     const first = await fetch(
       `${naru.origin}/api/data/v1/smoke/_query/notes:list`,
       { method: "POST", body: "{}" },
@@ -205,7 +208,7 @@ try {
     ]);
     assert.match(
       first.headers.get("server-timing") ?? "",
-      /^load;dur=[\d.]+, fetch;dur=[\d.]+, compile;dur=[\d.]+, queue;/,
+      /^load;dur=[\d.]+, (fetch|read);dur=[\d.]+, compile;dur=[\d.]+, queue;/,
     );
     await stopped(naru);
   });

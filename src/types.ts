@@ -133,6 +133,8 @@ export type CallTiming = {
    * running their top-level code.
    */
   fetch?: number;
+  /** Instead of `fetch`: read from the site's own database (`_naru_code`). */
+  read?: number;
   compile?: number;
   queue: number;
   code: number;
