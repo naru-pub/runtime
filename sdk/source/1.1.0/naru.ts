@@ -433,6 +433,12 @@ interface Transport {
   signal?: AbortSignal;
   touches: readonly string[];
   renew?: (expiresAt: number) => void;
+  /**
+   * For queries sent together (`batcher`): each one's answer, as its line
+   * arrives, by its place in the batch, with the status and JSON it would
+   * have had alone.
+   */
+  each?: (index: number, status: number, body: unknown) => void;
 }
 type Send = <Result>(
   url: string,
@@ -605,7 +611,7 @@ const REQUEST_TIMEOUT_MS = 15_000;
 
 async function request<Result>(
   url: string,
-  { method = "GET", body, token, signal, touches, renew }: Transport,
+  { method = "GET", body, token, signal, touches, renew, each }: Transport,
 ): Promise<Result> {
   const fresh =
     token || method !== "GET" || touches.some((path) => written.has(path));
@@ -657,6 +663,10 @@ async function request<Result>(
   const renewed = response.headers.get("Naru-Owner-Expires-In");
   if (renew && renewed !== null && Number.isFinite(Number(renewed)))
     renew(Date.now() + Number(renewed) * 1000);
+  if (each && response.ok && response.body) {
+    await answers(response.body, each);
+    return {} as Result;
+  }
   const result = await response.json().catch(() => null);
   if (!response.ok) throw failure(response.status, result?.error);
   // A proxy or challenge page can answer 200 with HTML. Handing that back as
@@ -664,6 +674,39 @@ async function request<Result>(
   if (result === null || typeof result !== "object")
     throw naruError("UNAVAILABLE");
   return result;
+}
+
+// A batch's answers: one JSON line per query, `{ i, status, body }`, in the
+// order the queries finish.
+async function answers(
+  stream: ReadableStream<Uint8Array>,
+  each: NonNullable<Transport["each"]>,
+) {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  for (;;) {
+    let chunk;
+    try {
+      chunk = await reader.read();
+    } catch (cause) {
+      if ((cause as Error)?.name === "AbortError") throw cause;
+      throw naruError("UNAVAILABLE", { cause });
+    }
+    if (chunk.done) return;
+    text += decoder.decode(chunk.value, { stream: true });
+    for (let end; (end = text.indexOf("\n")) >= 0; ) {
+      const line = text.slice(0, end);
+      text = text.slice(end + 1);
+      let answer;
+      try {
+        answer = JSON.parse(line);
+      } catch {
+        throw naruError("UNAVAILABLE");
+      }
+      each(answer?.i, answer?.status, answer?.body);
+    }
+  }
 }
 
 function query({
@@ -1098,8 +1141,24 @@ function credential(place: Place, token: string, expiresAt: number) {
       forget(place, token);
       throw naruError("AUTH_REQUIRED");
     }
+    // A batched query Naru refused the token for signs out as one alone does.
+    const each =
+      init.each &&
+      ((index: number, status: number, body: unknown) => {
+        const error = (body as { error?: { site?: boolean } } | null)?.error;
+        if (status === 401 && error?.site !== true) {
+          signedOut = true;
+          forget(place, token);
+        }
+        init.each!(index, status, body);
+      });
     try {
-      return await request<Result>(url, { ...init, token, renew });
+      return await request<Result>(url, {
+        ...init,
+        ...(each ? { each } : {}),
+        token,
+        renew,
+      });
     } catch (error) {
       // Naru refused the token itself (revoked, or expired there first):
       // it is never sent again, as one signed out or expired here is not,
@@ -1332,7 +1391,75 @@ function subscriptions(root: string, ticket?: () => Promise<string>) {
 // Running a query or mutation, as a visitor, a member or the owner: the same
 // request with the handle's token, if it has one. Queries and mutations write
 // the site's tables, not collections, so no collection's cache is touched.
+// Queries a page starts together, in one turn of its code (a Promise.all,
+// or components rendering at once), go as one request, answered query by
+// query as each is done: a page's first queries cost one round trip instead
+// of one each. A query that waits for another's answer starts in a later
+// turn, and goes with the queries started then. Mutations go alone, in the
+// order they are made.
+const MAX_BATCH = 20;
+const MAX_BATCHED_ARGS = 8 * 1024;
+
+function batcher(root: string, send: Send) {
+  interface Waiting {
+    name: string;
+    args: Json;
+    signal?: AbortSignal;
+    resolve: (result: unknown) => void;
+    reject: (error: unknown) => void;
+  }
+  let waiting: Waiting[] = [];
+  const alone = (call: Waiting) =>
+    send<{ result: unknown }>(`${root}/_query/${call.name}`, {
+      method: "POST",
+      body: { args: call.args },
+      signal: call.signal,
+      touches: [],
+    }).then((answer) => call.resolve(answer.result), call.reject);
+  const flush = () => {
+    // A query whose signal fired was refused already.
+    const calls = waiting.filter((call) => !call.signal?.aborted);
+    waiting = [];
+    if (calls.length < 2) return calls.forEach(alone);
+    send(`${root}/_queries`, {
+      method: "POST",
+      body: { calls: calls.map(({ name, args }) => ({ name, args })) },
+      touches: [],
+      each(index, status, body) {
+        const call = calls[index];
+        if (!call) return;
+        const answer = body as { result?: unknown; error?: never } | null;
+        if (status < 200 || status > 299) call.reject(failure(status, answer?.error));
+        else if (answer === null || typeof answer !== "object")
+          call.reject(naruError("UNAVAILABLE"));
+        else call.resolve(answer.result);
+      },
+    }).then(
+      // One the answers left out: settled ones keep their answers.
+      () => calls.forEach((call) => call.reject(naruError("UNAVAILABLE"))),
+      (error) =>
+        // A server that takes no batches: each goes alone.
+        (error as NaruError)?.code === "NOT_FOUND"
+          ? calls.forEach(alone)
+          : calls.forEach((call) => call.reject(error)),
+    );
+  };
+  return (name: string, args: Json, signal?: AbortSignal) =>
+    new Promise<unknown>((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      signal?.addEventListener("abort", () => reject(signal.reason), {
+        once: true,
+      });
+      const call = { name, args, signal, resolve, reject };
+      if (JSON.stringify(args).length > MAX_BATCHED_ARGS) return alone(call);
+      if (!waiting.length) queueMicrotask(flush);
+      waiting.push(call);
+      if (waiting.length === MAX_BATCH) flush();
+    });
+}
+
 function siteCode(root: string, send: Send, path: "_query" | "_mutate") {
+  const batched = path === "_query" ? batcher(root, send) : null;
   return async function call<R = Json>(
     name: string,
     args: Json = null,
@@ -1344,6 +1471,8 @@ function siteCode(root: string, send: Send, path: "_query" | "_mutate") {
     parts[0].split("/").forEach(segment);
     segment(parts[1]);
     jsonValue(args, undefined, "args");
+    if (batched)
+      return (await batched(`${parts[0]}:${parts[1]}`, args, signal)) as R;
     const answer = await send<{ result: R }>(
       `${root}/${path}/${parts[0]}:${parts[1]}`,
       { method: "POST", body: { args }, signal, touches: [] },

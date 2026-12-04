@@ -276,6 +276,24 @@ try {
         (await simple("_query/notes:list", "POST", banned)).status,
         403,
       );
+      // Queries sent together, as SDK files batch them: one NDJSON line each.
+      const batched = await simple("_queries", "POST", alice, {
+        calls: [{ name: "notes:list" }, { name: "notes:missing" }],
+      });
+      assert.equal(batched.status, 200, await batched.clone().text());
+      const answers = (await batched.text())
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .sort((a, b) => a.i - b.i);
+      assert.deepEqual(
+        answers.map(({ i, status }) => [i, status]),
+        [
+          [0, 200],
+          [1, 404],
+        ],
+      );
+      assert.equal(answers[0].body.result.length, 3);
       const read = await simple("notes", "GET", owner);
       assert.ok(read.status < 500, `${read.status} ${await read.text()}`);
       // A browser target gets an init script that keeps the session where

@@ -250,6 +250,112 @@ async function visit(
   }
 }
 
+// A page's queries made together (SDK files batch them): at most this many
+// in one request, whose body holds them all.
+export const MAX_BATCH = 20;
+const MAX_BATCH_BYTES = 256 * 1024;
+
+/**
+ * Queries an SDK file sent together, as `{ calls: [{ name, args }] }`: each
+ * runs as it would alone, through `website` (a visitor's or member's here,
+ * any other sent on to the control plane, each limited and counted as one
+ * call), and is answered as soon as it is done, as one NDJSON line,
+ * `{ i, status, body, timing }`: its place in `calls`, and the status, JSON
+ * and Server-Timing it would have had alone. A slow query does not hold
+ * back the others' answers.
+ */
+async function batch(
+  request: Request,
+  env: WebsiteEnv,
+  ctx: ExecutionContext,
+  site: string,
+  headers: Record<string, string>,
+) {
+  let calls: { name: string; args?: unknown }[];
+  try {
+    const body = (await jsonBody(request, {
+      text: true,
+      limit: MAX_BATCH_BYTES,
+    })) as { calls?: unknown } | null;
+    const list = body?.calls;
+    if (
+      !Array.isArray(list) ||
+      !list.length ||
+      list.length > MAX_BATCH ||
+      list.some(
+        (call) =>
+          !call || typeof call !== "object" || typeof call.name !== "string",
+      )
+    )
+      throw new DataError(
+        400,
+        `A batch is 1 to ${MAX_BATCH} queries, each with a name.`,
+      );
+    calls = list;
+  } catch (error) {
+    if (error instanceof DataError)
+      return protocolError(error.status, error.message, error.code, headers);
+    throw error;
+  }
+  // Each query as the request it would have been: the batch's own headers
+  // (its token, origin and address), with its own body.
+  const forwarded = new Headers(request.headers);
+  forwarded.delete("content-length");
+  forwarded.set("content-type", "application/json");
+  const origin = new URL(request.url).origin;
+  const answer = async (call: (typeof calls)[number]) => {
+    const parts = call.name.split("/");
+    try {
+      return await website(
+        new Request(
+          `${origin}/api/data/v1/${encodeURIComponent(site)}/_query/${parts
+            .map((part) => encodeURIComponent(part).replace(/%3A/g, ":"))
+            .join("/")}`,
+          {
+            method: "POST",
+            headers: forwarded,
+            body: JSON.stringify({ args: call.args ?? null }),
+          },
+        ),
+        env,
+        ctx,
+        site,
+        ["_query", ...parts],
+      );
+    } catch (error) {
+      console.error("A batched query failed", error);
+      return protocolError(500, "Function call failed.", undefined, headers);
+    }
+  };
+  const { readable, writable } = new TransformStream<Uint8Array>();
+  const writer = writable.getWriter();
+  const encoder = new TextEncoder();
+  ctx.waitUntil(
+    Promise.all(
+      calls.map(async (call, i) => {
+        const response = await answer(call);
+        const line = {
+          i,
+          status: response.status,
+          body: await response.json().catch(() => null),
+          timing: response.headers.get("server-timing") ?? undefined,
+        };
+        await writer.write(encoder.encode(`${JSON.stringify(line)}\n`));
+      }),
+    )
+      .finally(() => writer.close())
+      // The page went away: its answers are no one's.
+      .catch(() => {}),
+  );
+  return new Response(readable, {
+    headers: {
+      ...headers,
+      "Content-Type": "application/x-ndjson",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
 /** Sends the request to the control plane, the origin behind this route. */
 function passThrough(request: Request, env: WebsiteEnv) {
   if (!env.PASSTHROUGH_ORIGIN) return fetch(request);
@@ -315,6 +421,10 @@ export async function website(
     request.headers.get("Upgrade")?.toLowerCase() === "websocket"
   )
     return live(request, env, site);
+  if (path[0] === "_queries" && path.length === 1 && request.method === "POST")
+    return NAME.test(site)
+      ? batch(request, env, ctx, site, headers)
+      : protocolError(404, "Not found.", undefined, headers);
   // A visitor's query or mutation: answered here, like a visitor's read;
   // and a member's, while their token's grant holds.
   if (

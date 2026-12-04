@@ -22,8 +22,11 @@ const FROZEN = {
   // and back off on 1013, so a server restart's dropped pages do not all
   // come back at once; and a token Naru refused is not sent again (site
   // code's own AUTH_REQUIRED keeps it). Nothing a site calls changed.
+  // 2026-12-04, later: queries started in one turn of a page's code go as
+  // one request, sdk.naru.pub's _queries, answered query by query. Nothing
+  // a site calls changed.
   "1.1.0/naru.js":
-    "6f52fdf99c3643dd7b0bd420f94eee778737c4d547220bec42bb339ef119e381",
+    "2aebc0ba24121ceabd89400e70453170d49f4df67943478423142f7c382e6d5d",
   "1.1.0/naru.d.ts":
     "f0b5b53a9de75ba05f4fcb4ffb2758cae0df3312c60b18634e998e3c24410cc6",
   "1.1.0/functions.d.ts":
