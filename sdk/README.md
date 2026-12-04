@@ -3,7 +3,7 @@
 The [Naru](https://naru.pub) Data SDK as an npm package: a Naru site's
 collections, its own queries and mutations, live queries and members, from
 its pages; and, under `@naru-pub/sdk/functions`, the types of the site's own
-code in `_naru/`. The [reference](https://naru.pub/docs/sdk/1.1.0) and the
+code in `_naru/`. The [reference](https://naru.pub/docs/sdk/1.2.0) and the
 guides on naru.pub cover what it does.
 
 The package is the very file Naru serves at
@@ -12,7 +12,7 @@ without a build step imports that address and needs nothing from here:
 
 ```html
 <script type="module">
-  import { createNaru } from "https://sdk.naru.pub/sdk/1.1.0/naru.js";
+  import { createNaru } from "https://sdk.naru.pub/sdk/1.2.0/naru.js";
 </script>
 ```
 
@@ -82,13 +82,10 @@ export default {
 
 ## Versions
 
-The package's version is the SDK's: `1.1.0` is `/sdk/1.1.0/naru.js`. While
+The package's version is the SDK's: `1.2.0` is `/sdk/1.2.0/naru.js`. While
 an SDK version is still being built, the file Naru serves at its address
 can change and a published package cannot, so it is published as
 prereleases, `<version>-dev.1` and on, under the dist-tag `dev`.
-`npm install @naru-pub/sdk@dev` installs SDK 1.2.0 as it is being built:
-visitors' uploads (`naru.media.upload()`, where the site's owner allows
-them) and `keepOriginal` for uploads that must stay byte for byte.
 
 ## Publishing
 

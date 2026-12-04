@@ -31,6 +31,17 @@ const FROZEN = {
     "f0b5b53a9de75ba05f4fcb4ffb2758cae0df3312c60b18634e998e3c24410cc6",
   "1.1.0/functions.d.ts":
     "0ac893d4e72df03bfea1f682767e7bd32cbf490cc63b6733062d201faa4ff50a",
+  // 2026-12-04: released.
+  "1.2.0/naru.js":
+    "9ac26ca92bff494b47bad049a14c79ce36b919dae7330e14db8ee42b9317edba",
+  "1.2.0/naru.d.ts":
+    "9fdaf331082d27e3b3f547cd1bd20cf5cc6534e31f84cd0161677bb8a35511a3",
+  "1.2.0/functions.d.ts":
+    "2852af1c1eab27287fe8d020a266055adbcfa95afcde947fc6ccd8b33ed7ae55",
+  "1.2.0/handoff.js":
+    "6614474fc5ae57150edd5fe39cd38d29f1cda0ca3749874c49336d1589615baa",
+  "1.2.0/handoff.d.ts":
+    "9994e6b50bd549425688eaf76d22492c5fa6cae746b751bc663ae64413d30b5e",
 };
 
 for (const [file, sha256] of Object.entries(FROZEN))

@@ -40,8 +40,8 @@ It prints its version, the Naru commit it was built from and the SDK
 versions it serves, then serves the folder on `http://localhost:<port>`:
 
 - **Pages** as they are, with an import map added to each HTML page, so
-  `import ... from "https://sdk.naru.pub/sdk/1.1.0/naru.js"` (and `/sdk/1/`,
-  `/sdk/1.0.0/`) loads this machine's SDK, pointed at this server. Keep the
+  `import ... from "https://sdk.naru.pub/sdk/1.2.0/naru.js"` (and `/sdk/1/`,
+  `/sdk/1.1.0/`, `/sdk/1.0.0/`) loads this machine's SDK, pointed at this server. Keep the
   real URLs in your pages; they work unchanged on Naru.
 - **`_naru/`**: every file is published at start and again whenever one
   changes, migrations applied; `_naru/collections.json` is installed,
@@ -139,7 +139,7 @@ origin, as on `<name>.naru.pub`.
 ## Versioning
 
 The package's major and minor follow the Data SDK's newest version it
-serves: 1.1.x serves SDK 1.0.0 and 1.1.0. Patch releases follow Naru's
+serves: 1.2.x serves SDK 1.0.0, 1.1.0 and 1.2.0. Patch releases follow Naru's
 server; `naru-dev --version` names the runtime commit a release was built from.
 
 ## Publishing
