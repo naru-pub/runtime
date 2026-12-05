@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import {
   LIMIT_TRIPS_EVERY_MS,
+  MAX_CALLS_PER_TRIP,
   MIN_LIMIT_TRIPS,
   MIN_OVERLOAD,
+  countLimitCall,
   countLimitTrip,
   resetLimitTrips,
   takeLimitTrips,
@@ -29,6 +31,7 @@ describe("calls stopped for CPU or memory", () => {
         cpu: 2,
         memory: 1,
         overload: 0,
+        calls: 0,
         since: 1000,
         functions: {},
       },
@@ -37,6 +40,7 @@ describe("calls stopped for CPU or memory", () => {
         cpu: 0,
         memory: 3,
         overload: 0,
+        calls: 0,
         since: 4000,
         functions: {},
       },
@@ -56,6 +60,7 @@ describe("calls stopped for CPU or memory", () => {
         cpu: 50,
         memory: 0,
         overload: 0,
+        calls: 0,
         since: 2000,
         functions: {},
       },
@@ -73,6 +78,7 @@ describe("calls stopped for CPU or memory", () => {
         cpu: 3,
         memory: 0,
         overload: 0,
+        calls: 0,
         since: 2 * HOUR,
         functions: {},
       },
@@ -95,6 +101,7 @@ describe("calls stopped for CPU or memory", () => {
         cpu: 3,
         memory: 0,
         overload: 0,
+        calls: 0,
         since: HOUR + 1,
         functions: {},
       },
@@ -125,6 +132,51 @@ describe("calls stopped for CPU or memory", () => {
     expect(taken.functions["queries/posts:list"]).toBe(1);
   });
 
+  test("a busy site's few trips are pauses, and dropped", () => {
+    // Calls before the first trip are not counted.
+    for (let i = 0; i < 100_000; i++) countLimitCall("alice");
+    countLimitTrip("alice", "cpu", undefined, 0);
+    for (let i = 0; i < 3 * MAX_CALLS_PER_TRIP; i++) countLimitCall("alice");
+    countLimitTrip("alice", "cpu", undefined, 1000);
+    countLimitTrip("alice", "cpu", undefined, 2000);
+    // Three trips in 6,000 calls: one in 2,000, still enough.
+    expect(takeLimitTrips(3000)).toHaveLength(1);
+
+    countLimitTrip("bob", "cpu", undefined, 0);
+    for (let i = 0; i < 4 * MAX_CALLS_PER_TRIP; i++) countLimitCall("bob");
+    countLimitTrip("bob", "cpu", undefined, 1000);
+    countLimitTrip("bob", "cpu", undefined, 2000);
+    // Three in 8,000: kept, then dropped an hour after the first.
+    expect(takeLimitTrips(3000)).toEqual([]);
+    expect(takeLimitTrips(HOUR)).toEqual([]);
+    // The next trip counts its calls afresh.
+    countLimitCall("bob");
+    trips("bob", "cpu", HOUR + 1);
+    countLimitCall("bob");
+    expect(takeLimitTrips(HOUR + 2)).toEqual([
+      {
+        site: "bob",
+        cpu: 3,
+        memory: 0,
+        overload: 0,
+        calls: 1,
+        since: HOUR + 1,
+        functions: {},
+      },
+    ]);
+  });
+
+  test("a function that trips on most of its calls is handed over", () => {
+    for (let i = 0; i < MIN_LIMIT_TRIPS; i++) {
+      countLimitTrip("alice", "memory", undefined, i);
+      countLimitCall("alice");
+      countLimitCall("alice");
+    }
+    expect(takeLimitTrips(10)).toMatchObject([
+      { site: "alice", memory: 3, calls: 6 },
+    ]);
+  });
+
   test("overload is handed over from MIN_OVERLOAD shed, apart from trips", () => {
     for (let i = 0; i < MIN_OVERLOAD - 1; i++)
       countLimitTrip("alice", "overload", undefined, i);
@@ -139,6 +191,7 @@ describe("calls stopped for CPU or memory", () => {
         cpu: 2,
         memory: 0,
         overload: MIN_OVERLOAD,
+        calls: 0,
         since: 0,
         functions: {},
       },
