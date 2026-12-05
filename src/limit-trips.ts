@@ -19,8 +19,11 @@
 // MIN_LIMIT_TRIPS times, or shed MIN_OVERLOAD, within an hour of the first: a
 // lone trip of a cheap call is a pause in a busy isolate (the budget is wall
 // time while the isolate is locked), and a few late calls a blip, so fewer
-// are forgotten. A restart loses what was not taken yet, which only delays
-// nothing: these are for noticing.
+// are forgotten. Pauses come with traffic, so trips count only while they are
+// at least one in MAX_CALLS_PER_TRIP of the site's calls since the first
+// (countLimitCall): a busy site's few pauses are not a broken function, which
+// trips on most of its calls. A restart loses what was not taken yet, which
+// only delays nothing: these are for noticing.
 
 import type { TrippedCall } from "./functions";
 
@@ -32,6 +35,8 @@ export type LimitTally = {
   memory: number;
   /** Calls and live queries shed for overload. */
   overload: number;
+  /** The site's calls since the first trip, live re-runs included. */
+  calls: number;
   /** When the first of these was (ms), since the site was last handed over. */
   since: number;
   /**
@@ -45,6 +50,12 @@ export type LimitTally = {
 export const LIMIT_TRIPS_EVERY_MS = 60 * 60 * 1000;
 /** Trips, CPU and memory together, a site has before it is handed over. */
 export const MIN_LIMIT_TRIPS = 3;
+/**
+ * Calls a site may make for each trip, CPU and memory together, before its
+ * trips are handed over: fewer trips than that are pauses (a site making
+ * 40,000 calls an hour had four).
+ */
+export const MAX_CALLS_PER_TRIP = 2000;
 /** Calls and live queries shed a site has before it is handed over. */
 export const MIN_OVERLOAD = 20;
 // Bounded, as breakers' and notifications' sets are: past this, a site not
@@ -56,6 +67,7 @@ type Entry = {
   cpu: number;
   memory: number;
   overload: number;
+  calls: number;
   since: number;
   takenAt: number;
   functions: Map<string, number>;
@@ -63,10 +75,13 @@ type Entry = {
 const tallies = new Map<string, Entry>();
 
 const counted = (entry: Entry) => entry.cpu + entry.memory + entry.overload;
+const tripped = (entry: Entry) => entry.cpu + entry.memory;
 const enough = (entry: Entry) =>
-  entry.cpu + entry.memory >= MIN_LIMIT_TRIPS || entry.overload >= MIN_OVERLOAD;
+  (tripped(entry) >= MIN_LIMIT_TRIPS &&
+    tripped(entry) * MAX_CALLS_PER_TRIP >= entry.calls) ||
+  entry.overload >= MIN_OVERLOAD;
 const clear = (entry: Entry) => {
-  entry.cpu = entry.memory = entry.overload = 0;
+  entry.cpu = entry.memory = entry.overload = entry.calls = 0;
   entry.functions.clear();
 };
 
@@ -84,6 +99,7 @@ export function countLimitTrip(
       cpu: 0,
       memory: 0,
       overload: 0,
+      calls: 0,
       since: now,
       takenAt: -Infinity,
       functions: new Map(),
@@ -91,12 +107,22 @@ export function countLimitTrip(
     tallies.set(site, entry);
   }
   if (!counted(entry)) entry.since = now;
+  if (!tripped(entry)) entry.calls = 0;
   entry[trip] += 1;
   if (!call) return;
   const fn = call.owner ? `${call.fn} (owner)` : call.fn;
   const seen = entry.functions.get(fn);
   if (seen !== undefined) entry.functions.set(fn, seen + 1);
   else if (entry.functions.size < MAX_FUNCTIONS) entry.functions.set(fn, 1);
+}
+
+/**
+ * The site's object ran a call of its code (or a live query again): counted
+ * only once the site has tripped, for how many of its calls did.
+ */
+export function countLimitCall(site: string) {
+  const entry = tallies.get(site);
+  if (entry && tripped(entry)) entry.calls += 1;
 }
 
 /**
@@ -124,6 +150,7 @@ export function takeLimitTrips(now = Date.now()): LimitTally[] {
       cpu: entry.cpu,
       memory: entry.memory,
       overload: entry.overload,
+      calls: entry.calls,
       since: entry.since,
       functions: Object.fromEntries(entry.functions),
     });

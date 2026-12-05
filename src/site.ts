@@ -1,5 +1,5 @@
 import type { ModuleSources } from "./modules";
-import { countLimitTrip } from "./limit-trips";
+import { countLimitCall, countLimitTrip } from "./limit-trips";
 import {
   OWNER_QUERIES_PER_MINUTE,
   MEMBER_CALLS_PER_MINUTE,
@@ -2692,6 +2692,7 @@ export class SiteData extends DurableObject<SiteDataEnv> {
         code: Math.max(0, finished - turn - figures.objectMs),
         sql: figures.objectMs,
       };
+    countLimitCall(input.site);
     this.noteCall({
       ms: finished - started,
       object_ms: figures.objectMs,
