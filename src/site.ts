@@ -617,6 +617,13 @@ export class SiteData extends DurableObject<SiteDataEnv> {
    * too: it says what the limit stops, not what the site's traffic meets.
    */
   private noteTripped(trip: CallTrip, call?: TrippedCall) {
+    // Which function, in the hour only (not the month's stats), for the
+    // owner's /database: `stopped:<limit>:<function>`.
+    if (call) {
+      const counts = this.hour(Math.floor(Date.now() / HOUR_MS));
+      const key = `stopped:${trip}:${call.fn}`;
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
     this.noteRefusal(`tripped:${trip}`);
     // The isolate's own limits, for the operators too (limit-trips.ts).
     if ((trip === "cpu" || trip === "memory") && this.siteName)

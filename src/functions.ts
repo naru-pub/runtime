@@ -108,9 +108,9 @@ export type CallTrip =
   | "statement";
 export const tripOf = new WeakMap<DataError, CallTrip>();
 /**
- * The function a limit of the isolate's own (cpu, memory) stopped, as
- * `queries/shop:list`, and whether its site's owner called it: for the
- * operators (limit-trips.ts).
+ * The function a limit stopped, as `queries/shop:list`, and whether its
+ * site's owner called it: for the owner's hours (`stopped:`, site.ts) and,
+ * for the isolate's own limits (cpu, memory), the operators (limit-trips.ts).
  */
 export type TrippedCall = { fn: string; owner: boolean };
 export const callOf = new WeakMap<DataError, TrippedCall>();
@@ -459,6 +459,12 @@ function stoppedIn(invocation: Invocation, error: DataError) {
   return error;
 }
 
+/** A limit's stop, named with the function it stopped, for the site's hours. */
+const named = (invocation: Invocation, error: DataError) =>
+  tripOf.has(error) && !callOf.has(error)
+    ? stoppedIn(invocation, error)
+    : error;
+
 /**
  * Runs `invocation` in the release's isolate (`code`), with `host` for its
  * ctx. Returns what it returned (or resolved with), parsed from its JSON.
@@ -497,8 +503,8 @@ export async function runFunction(
       }),
     ]);
   } catch (error) {
-    if (state.error) throw state.error;
-    if (error instanceof DataError) throw error;
+    if (state.error) throw named(invocation, state.error);
+    if (error instanceof DataError) throw named(invocation, error);
     const limit = runtimeFailure(error);
     if (limit) throw stoppedIn(invocation, limit);
     throw error;
@@ -510,7 +516,7 @@ export async function runFunction(
       figures.objectMs = state.objectMs;
     }
   }
-  if (state.error) throw state.error;
+  if (state.error) throw named(invocation, state.error);
   if ("missing" in answer)
     throw new DataError(404, `No function ${invocation.name}.`);
   if ("fail" in answer) throw siteFailure(answer.fail);
